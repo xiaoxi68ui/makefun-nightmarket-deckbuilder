@@ -1,0 +1,973 @@
+// Night Market Stall: Three Lanterns — screens, input, animation glue.
+// Rules live in logic.js, data in data.js, drawing in render.js/art.js/icons.js.
+// Keyboard, mouse and touch all play: click a card, then click its target
+// (a customer to serve, a pot to fuse/season). Number keys pick cards,
+// Q/W/E aim at pots, Z/X/C aim at customers, Space ends the turn.
+
+import {
+  Rng, newRun, startBattle, playCard, cookPot, reclaimPot, endTurn,
+  rewardChoices, shopStock, cardPrice, addCardToDeck, removeCardFromDeck,
+  upgradeCardInDeck, collectDeckAfterBattle, gainRelic, makeCard,
+  serializeRun, deserializeRun, cardDef, serveValue,
+} from './logic.js';
+import { CARDS, RELICS, NODE_TYPES } from './data.js';
+import {
+  W, H, drawBattle, drawMap, drawChoiceCards, drawCard, drawTopBar, drawRelics,
+  handRects, potRect, customerPos, mapNodePos, END_TURN_RECT, PAUSE_RECT, MUTE_RECT,
+  text, wrapText, panel, drawButton,
+} from './render.js';
+import { drawBackground, drawNeonSign, drawLantern, drawPerson, rr, circle } from './art.js';
+import { drawIcon } from './icons.js';
+import { initAudio, toggleMute, isMuted, sfx } from './audio.js';
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const statusEl = document.getElementById('status');
+canvas.width = W;
+canvas.height = H;
+
+const SAVE_KEY = 'three-lanterns-save-v1';
+const params = new URLSearchParams(location.search);
+
+const G = {
+  screen: 'title', // title | map | battle | reward | shop | shelter | regular | end
+  run: null, battle: null,
+  sel: null, hover: null, hoverCard: null,
+  message: '', messageUntil: 0,
+  heat: 0, quick: false, seed: (Date.now() % 900000) + 1000,
+  reward: null, shop: null, pendingRelic: null,
+  paused: false, help: false, deckView: null, // deckView: null | 'view' | 'remove' | 'upgrade'
+  deckReturn: null,
+  floaters: [], particles: [], shake: 0,
+  t: 0, muted: false, endInfo: null,
+  hasSave: !!localStorage.getItem(SAVE_KEY),
+};
+
+// ---------------------------------------------------------------- utilities
+function say(msg, seconds = 2.6) {
+  G.message = msg;
+  G.messageUntil = G.t + seconds;
+  statusEl.textContent = msg;
+}
+function floater(x, y, str, color = '#ffd93d', size = 21) {
+  G.floaters.push({ x, y, str, color, size, age: 0 });
+}
+function burst(x, y, kind, n = 12) {
+  for (let i = 0; i < n; i++) {
+    G.particles.push({
+      x, y, kind,
+      vx: (Math.random() - 0.5) * 130,
+      vy: -60 - Math.random() * 110,
+      age: 0, life: 0.9 + Math.random() * 0.7,
+      size: 11 + Math.random() * 13,
+    });
+  }
+}
+function save() {
+  if (G.run && !G.run.over) {
+    try { localStorage.setItem(SAVE_KEY, serializeRun(G.run)); G.hasSave = true; } catch { /* private mode */ }
+  }
+}
+function clearSave() {
+  try { localStorage.removeItem(SAVE_KEY); } catch { /* ignore */ }
+  G.hasSave = false;
+}
+function inRect(mx, my, r) { return mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h; }
+
+// ---------------------------------------------------------------- run flow
+function startRun(seed, heat, quick) {
+  G.run = newRun(seed, heat, quick);
+  G.battle = null;
+  G.screen = 'map';
+  G.sel = null;
+  save();
+  say('One night, one stall, three lanterns. Pick the first room.');
+}
+function chooseNode(node) {
+  const run = G.run;
+  run.tier = node.tier;
+  run.visited.push(`${node.tier}:${node.idx}`);
+  G.sel = null;
+  if (node.type === 'market') {
+    G.shop = shopStock(run);
+    G.screen = 'shop';
+    say('Night market: buy ingredients, thin the menu, sharpen a card.');
+  } else if (node.type === 'shelter') {
+    G.screen = 'shelter';
+  } else if (node.type === 'regular') {
+    G.screen = 'regular';
+  } else {
+    G.battle = startBattle(run, node);
+    G.screen = 'battle';
+    if (G.battle.event) say(`${G.battle.event.title} — ${G.battle.event.text}`, 4.2);
+    else if (node.type === 'boss') say('The Dawn Inspector is here. Pass all three phases!', 3.6);
+    else say(`Serve ${G.battle.quota} customers. Fuse two ingredients in a pot to grow your menu.`, 3.6);
+  }
+  save();
+}
+function afterNode() {
+  G.battle = null;
+  G.reward = null;
+  G.shop = null;
+  G.sel = null;
+  if (G.run.tier >= G.run.map.length - 1) return; // boss handled separately
+  G.screen = 'map';
+  save();
+}
+function battleFinished() {
+  const { run, battle } = G;
+  collectDeckAfterBattle(run, battle);
+  if (battle.result === 'lost') {
+    G.endInfo = { won: false, reason: run.over || 'The night ends early.' };
+    G.screen = 'end';
+    clearSave();
+    sfx.lose();
+    return;
+  }
+  if (battle.isBoss) {
+    const bonus = run.rep * 2 + run.fresh * 3;
+    run.gold += bonus;
+    G.endInfo = { won: true, reason: `The inspector stamps your permit: APPROVED. Dawn bonus ${bonus} gold.` };
+    G.screen = 'end';
+    clearSave();
+    sfx.win();
+    return;
+  }
+  const bonus = 18 + battle.depth * 4;
+  run.gold += bonus;
+  let note = `Shift complete! +${bonus} gold bonus. Pick a card for your menu.`;
+  if (battle.isChallenge) {
+    const rng = new Rng(run.rngState);
+    const relic = gainRelic(run, rng);
+    run.rngState = rng.s;
+    if (relic) note = `Challenge cleared! Relic gained: ${RELICS[relic].name} — ${RELICS[relic].text} Pick a card too.`;
+  }
+  G.reward = rewardChoices(run, battle);
+  G.screen = 'reward';
+  say(note, 4.4);
+  sfx.win();
+}
+
+// ---------------------------------------------------------------- battle actions
+function handleEvents(events) {
+  for (const ev of events || []) {
+    if (ev.kind === 'serve') {
+      const pos = customerPos(G.battle, ev.cust);
+      floater(pos.x, pos.y - 92, `+${ev.dealt}`, ev.matched ? '#ffd93d' : '#ffffff', ev.matched ? 27 : 22);
+      burst(pos.x, pos.y - 46, ev.matched ? 'heart' : 'spark', ev.matched ? 9 : 5);
+      sfx.serve();
+    } else if (ev.kind === 'paid') {
+      floater(640, 250, `${ev.name} pays ${ev.pay}g`, '#ffd93d', 22);
+      burst(640, 300, 'coin', 12);
+      sfx.coin();
+    } else if (ev.kind === 'fuse') {
+      const r = potRect(ev.pot);
+      floater(r.cx, r.y - 128, 'FUSED!', '#ffb347', 28);
+      burst(r.cx, r.y - 20, 'flame', 16);
+      G.shake = Math.max(G.shake, 3.2);
+      sfx.fuse();
+    } else if (ev.kind === 'refused') {
+      const pos = customerPos(G.battle, ev.cust);
+      floater(pos.x, pos.y - 92, 'REFUSED', '#c77dff', 21);
+      say('Only fused or signature dishes satisfy this customer.');
+      sfx.refused();
+    } else if (ev.kind === 'stormOff') {
+      floater(640, 250, `${ev.name} storms off! Rep -2`, '#ff8a7a', 21);
+      G.shake = Math.max(G.shake, 4.5);
+      sfx.storm();
+    } else if (ev.kind === 'ferment') {
+      floater(640, 540, `${ev.n} card(s) ferment +1`, '#5ee08a', 19);
+    } else if (ev.kind === 'bossPhase') {
+      floater(640, 240, 'PHASE PASSED!', '#57c785', 30);
+      burst(640, 280, 'heart', 16);
+      sfx.bell();
+    } else if (ev.kind === 'power') {
+      say(`${CARDS[ev.id].name} installed.`);
+      sfx.play();
+    } else if (ev.kind === 'play') {
+      sfx.play();
+    } else if (ev.kind === 'pot' || ev.kind === 'season' || ev.kind === 'heat') {
+      const r = potRect(ev.pot);
+      burst(r.cx, r.y - 14, 'steam', 8);
+      sfx.sizzle();
+    }
+  }
+  if (G.battle && G.battle.result) {
+    setTimeout(() => { if (G.screen === 'battle') battleFinished(); }, 900);
+  }
+}
+
+function tryPlay(handIdx, target) {
+  const res = playCard(G.run, G.battle, handIdx, target);
+  if (!res.ok) { say(res.why); sfx.refused(); return false; }
+  G.sel = null;
+  handleEvents(res.events);
+  return true;
+}
+function selectCard(i) {
+  if (G.sel === i) {
+    // Second click on a self-target card plays it.
+    const inst = G.battle.hand[i];
+    const def = cardDef(inst);
+    if (def.kind === 'equipment' || (def.kind === 'fire' && inst.id !== 'highheat' && inst.id !== 'woktoss')) {
+      tryPlay(i, { type: 'self' });
+      return;
+    }
+    G.sel = null;
+    return;
+  }
+  G.sel = i;
+  sfx.select();
+  const inst = G.battle.hand[i];
+  const def = cardDef(inst);
+  if (def.kind === 'ingredient') say(`${def.name}: click a customer to serve ${serveValue(inst)}, or a pot to fuse.`);
+  else if (def.kind === 'signature') say(`${def.name}: click a customer to serve ${serveValue(inst)}.`);
+  else if (def.kind === 'seasoning') say(`${def.name}: click a pot to season it.`);
+  else if (def.kind === 'equipment') say(`${def.name}: click it again to install.`);
+  else say(`${def.name}: ${def.text}`);
+}
+function doEndTurn() {
+  if (!G.battle || G.battle.result) return;
+  G.sel = null;
+  const events = endTurn(G.run, G.battle);
+  handleEvents(events);
+  sfx.bell();
+  say(`Turn ${G.battle.turn}. Flame refilled; kept cards fermented.`);
+}
+
+// ---------------------------------------------------------------- screens: title
+function titleButtons() {
+  const btns = [
+    { id: 'new', label: '▶  Open the Stall (New Night)', rect: { x: 440, y: 428, w: 400, h: 54 }, primary: true },
+  ];
+  let y = 492;
+  if (G.hasSave) {
+    btns.push({ id: 'continue', label: '↻  Continue Tonight', rect: { x: 440, y, w: 400, h: 46 } });
+    y += 56;
+  }
+  btns.push({ id: 'help', label: '?  How to Play', rect: { x: 440, y, w: 400, h: 46 } });
+  return btns;
+}
+function drawTitle(ctx) {
+  drawBackground(ctx, W, H, G.t);
+  // hero customers flanking the sign
+  const demo = [
+    { look: 12, hue: 330, build: 1.1, mood: 'delighted' },
+    { look: 47, hue: 40, build: 1.15, mood: 'pleased' },
+    { look: 83, hue: 190, build: 0.92, mood: 'delighted', influencer: true },
+  ];
+  drawPerson(ctx, 196, 442, 1.18, demo[0], G.t);
+  drawPerson(ctx, 1084, 442, 1.18, demo[2], G.t);
+  drawPerson(ctx, 300, 486, 0.95, demo[1], G.t);
+  drawNeonSign(ctx, 640, 128, G.t);
+  text(ctx, 'NIGHT MARKET STALL', 640, 196, 52, '#ffe9bf');
+  panel(ctx, 322, 218, 636, 32, 'rgba(18,13,40,0.78)', 'rgba(255,190,120,0.25)');
+  text(ctx, 'Three Lanterns · a roguelike deckbuilder where the deck is your menu', 640, 235, 17,
+    'rgba(242,233,255,0.96)', 'center', 600);
+  // three mechanic pillars
+  const pillars = [
+    ['🍳 FUSE', 'Two ingredients in one pot\nbecome a new dish card,\nshuffled back into your deck.'],
+    ['🫙 FERMENT', 'Cards kept in hand grow\nstronger each turn — but\nthey clog your draw.'],
+    ['🏮 ONE NIGHT', 'Route across the market,\ncollect relics, and face the\nDawn Inspection boss.'],
+  ];
+  pillars.forEach(([title, body], i) => {
+    const x = 316 + i * 228;
+    panel(ctx, x, 262, 212, 128, 'rgba(20,15,44,0.88)');
+    text(ctx, title, x + 106, 288, 17, '#ffd93d');
+    body.split('\n').forEach((line, k) => {
+      text(ctx, line, x + 106, 318 + k * 21, 13.5, 'rgba(242,233,255,0.92)', 'center', 600);
+    });
+  });
+  for (const b of titleButtons()) {
+    drawButton(ctx, b.rect, b.label, { hover: G.hover === b.id, primary: b.primary, size: 18 });
+  }
+  // difficulty + quick + seed row
+  const rowY = G.hasSave ? 612 : 556;
+  text(ctx, 'HEAT (difficulty)', 368, rowY + 16, 12, 'rgba(230,225,255,0.8)', 'right');
+  drawButton(ctx, { x: 382, y: rowY, w: 36, h: 34 }, '−', { hover: G.hover === 'heatDown' });
+  text(ctx, G.heat === 0 ? 'mild' : '🌶'.repeat(G.heat), 452, rowY + 18, 16, '#ffb347');
+  drawButton(ctx, { x: 492, y: rowY, w: 36, h: 34 }, '+', { hover: G.hover === 'heatUp' });
+  drawButton(ctx, { x: 556, y: rowY, w: 168, h: 34 }, G.quick ? '☑ Quick night' : '☐ Quick night',
+    { hover: G.hover === 'quick', size: 14 });
+  drawButton(ctx, { x: 740, y: rowY, w: 172, h: 34 }, `🎲 Seed ${G.seed}`, { hover: G.hover === 'seed', size: 14 });
+  text(ctx, 'Keyboard + mouse + touch · no downloads · sound on first click (M to mute)',
+    640, H - 26, 12.5, 'rgba(240,235,255,0.65)', 'center', 600);
+}
+
+function drawHelp(ctx) {
+  ctx.fillStyle = 'rgba(8,6,22,0.78)';
+  ctx.fillRect(0, 0, W, H);
+  panel(ctx, 240, 66, 800, 588, 'rgba(22,17,46,0.98)');
+  text(ctx, 'HOW TO PLAY', 640, 104, 28, '#ffe9bf');
+  const rows = [
+    ['🎯 Goal', 'Survive one night: pick rooms on the route map, serve queues, and pass the Dawn Inspection (3 boss phases). Reputation or Freshness at zero ends the run.'],
+    ['🏮 Flame', 'Your energy. Cards cost Flame; it refills each turn. The lanterns at bottom-left show it.'],
+    ['👥 Customers', 'Each shows an INTENT: the craving they want (match it for +50% satisfaction and a tip), patience turns before they storm off (-2 Rep), and gold pay.'],
+    ['🍳 Fuse', 'Play two ingredients into the same Wok / Grill / Dessert pot, then click the pot (1 Flame) to cook. The fused dish becomes a NEW card in your discard, shuffled back into your deck — and stays in your menu all night. Lane tags and named recipes make bigger dishes.'],
+    ['🫙 Ferment', 'You do not discard your hand. Kept cards ferment +1 serve each turn, but you only draw back up to 5 — hoarding power costs fresh draws.'],
+    ['🃏 Cards', 'Ingredients serve or fuse. Fire bends tempo. Seasoning boosts a pot. Signature dishes serve big. Equipment powers last the shift. Critics and the final boss phase accept only fused/signature dishes.'],
+    ['🗺 Between shifts', 'Pick 1 of 3 cards after a shift. Markets sell cards and remove/upgrade. Shelters rest. Challenges award relics.'],
+    ['⌨ Controls', 'Click/tap card → click target. Keys 1-9 pick a card, Q/W/E pots, Z/X/C customers, Space end turn, D deck, P pause, M mute, Esc deselect.'],
+  ];
+  let y = 140;
+  for (const [title, body] of rows) {
+    text(ctx, title, 286, y, 15, '#ffd93d', 'left');
+    const n = wrapText(ctx, body, 420, y, 580, 18, 13.5, 'rgba(242,233,255,0.94)', 'left', 600);
+    y += Math.max(30, n * 18 + 12);
+  }
+  drawButton(ctx, { x: 540, y: 592, w: 200, h: 44 }, 'Back', { hover: G.hover === 'helpBack', primary: true });
+}
+
+function drawPause(ctx) {
+  ctx.fillStyle = 'rgba(8,6,22,0.72)';
+  ctx.fillRect(0, 0, W, H);
+  panel(ctx, 440, 196, 400, 328, 'rgba(22,17,46,0.98)');
+  text(ctx, 'PAUSED', 640, 244, 30, '#ffe9bf');
+  text(ctx, 'The lanterns wait for you.', 640, 278, 14, 'rgba(242,233,255,0.85)', 'center', 600);
+  const btns = [
+    ['resume', '▶ Resume', 306, true],
+    ['helpFromPause', '? How to Play', 368, false],
+    ['quitTitle', '⌂ Save & Title', 430, false],
+  ];
+  for (const [id, label, y, primary] of btns) {
+    drawButton(ctx, { x: 500, y, w: 280, h: 48 }, label, { hover: G.hover === id, primary, size: 17 });
+  }
+}
+
+function drawDeckOverlay(ctx) {
+  const run = G.run;
+  ctx.fillStyle = 'rgba(8,6,22,0.82)';
+  ctx.fillRect(0, 0, W, H);
+  const mode = G.deckView;
+  const title = mode === 'remove' ? 'REMOVE A CARD FROM YOUR MENU' :
+    mode === 'upgrade' ? 'UPGRADE A CARD (+3 serve)' : `YOUR MENU-DECK (${run.deck.length} cards)`;
+  text(ctx, title, 640, 62, 25, '#ffe9bf');
+  text(ctx, mode === 'view' ? 'Fused dishes you cooked stay here all night. Esc / click outside to close.'
+    : 'Click a card to choose it. Esc to cancel.', 640, 90, 13.5, 'rgba(242,233,255,0.85)', 'center', 600);
+  const cards = run.deck;
+  const cols = Math.min(8, Math.max(4, Math.ceil(Math.sqrt(cards.length * 1.6))));
+  const w = 118, h = 164;
+  const rows = Math.ceil(cards.length / cols);
+  const x0 = (W - cols * (w + 14)) / 2;
+  const y0 = Math.max(112, (H - rows * (h + 14)) / 2 + 30);
+  G.deckRects = cards.map((inst, i) => ({
+    x: x0 + (i % cols) * (w + 14), y: y0 + Math.floor(i / cols) * (h + 14), w, h, uid: inst.uid,
+  }));
+  cards.forEach((inst, i) => {
+    const r = G.deckRects[i];
+    drawCard(ctx, inst, r.x, r.y, w, h, {
+      t: G.t, selected: G.hoverCard === i,
+      dim: mode === 'upgrade' && inst.up,
+    });
+  });
+  drawRelics(ctx, run, 90, H - 66, 700);
+  if (run.relics.length) {
+    text(ctx, run.relics.map((id) => RELICS[id].name).join(' · '), 90, H - 84, 12,
+      'rgba(255,233,191,0.9)', 'left', 600);
+  }
+}
+
+// Choice screens (shelter / regular) share a simple three-button layout.
+function choiceButtons() {
+  return [0, 1, 2].map((i) => ({ x: 290 + i * 240, y: 356, w: 220, h: 150 }));
+}
+function drawChoiceScreen(ctx, title, cn, body, choices) {
+  drawBackground(ctx, W, H, G.t, { dim: 0.4 });
+  drawNeonSign(ctx, 640, 104, G.t);
+  text(ctx, title, 640, 184, 32, '#ffe9bf');
+  text(ctx, cn, 640, 216, 16, 'rgba(255,220,190,0.8)', 'center', 600);
+  wrapText(ctx, body, 640, 258, 820, 22, 15.5, 'rgba(242,233,255,0.94)', 'center', 600);
+  choiceButtons().forEach((r, i) => {
+    const c = choices[i];
+    panel(ctx, r.x, r.y, r.w, r.h,
+      G.hoverCard === i ? 'rgba(52,38,92,0.96)' : 'rgba(24,18,50,0.94)',
+      G.hoverCard === i ? '#ffd93d' : 'rgba(255,190,120,0.4)');
+    drawIcon(ctx, c.icon, r.x + r.w / 2, r.y + 44, 27);
+    text(ctx, c.label, r.x + r.w / 2, r.y + 90, 16.5, '#ffe9bf');
+    wrapText(ctx, c.sub, r.x + r.w / 2, r.y + 114, r.w - 26, 16, 12, 'rgba(242,233,255,0.88)', 'center', 600);
+  });
+  drawTopBar(ctx, G);
+}
+
+function drawEnd(ctx) {
+  const { run, endInfo } = G;
+  drawBackground(ctx, W, H, G.t, { dim: endInfo.won ? 0.18 : 0.5, boss: !endInfo.won });
+  drawNeonSign(ctx, 640, 110, G.t);
+  text(ctx, endInfo.won ? '🌅 DAWN — PERMIT APPROVED' : '🌧 THE STALL GOES DARK', 640, 196, 38,
+    endInfo.won ? '#ffe9bf' : '#ffb3ab');
+  wrapText(ctx, endInfo.reason, 640, 240, 760, 23, 16, 'rgba(242,233,255,0.95)', 'center', 600);
+  panel(ctx, 390, 292, 500, 196, 'rgba(20,15,44,0.92)');
+  const rows = [
+    ['Customers served', run.stats.served],
+    ['Dishes fused', run.stats.fused],
+    ['Gold earned', run.stats.goldEarned],
+    ['Shifts completed', run.stats.shifts],
+    ['Menu-deck size', run.deck.length],
+    ['Relics collected', run.relics.length],
+    ['Final gold', run.gold],
+  ];
+  rows.forEach(([k, v], i) => {
+    text(ctx, k, 440, 322 + i * 24, 14.5, 'rgba(242,233,255,0.88)', 'left', 600);
+    text(ctx, String(v), 840, 322 + i * 24, 15.5, '#ffd93d', 'right');
+  });
+  drawRelics(ctx, run, 440, 496, 420);
+  drawButton(ctx, { x: 440, y: 556, w: 190, h: 50 }, '↻ New Night', { hover: G.hover === 'again', primary: true });
+  drawButton(ctx, { x: 650, y: 556, w: 190, h: 50 }, '⌂ Title', { hover: G.hover === 'toTitle' });
+}
+
+// ---------------------------------------------------------------- shop / reward buttons
+const SHOP_BUTTONS = [
+  { id: 'shopRemove', label: 'Remove a card', sub: '40 gold', rect: { x: 190, y: 596, w: 196, h: 52 } },
+  { id: 'shopUpgrade', label: 'Upgrade a card', sub: '35 gold', rect: { x: 402, y: 596, w: 196, h: 52 } },
+  { id: 'shopFresh', label: 'Fresh stock +3', sub: '25 gold', rect: { x: 614, y: 596, w: 196, h: 52 } },
+  { id: 'shopLeave', label: 'Leave market →', sub: '', rect: { x: 856, y: 596, w: 220, h: 52 }, primary: true },
+];
+const SKIP_RECT = { x: 540, y: 584, w: 200, h: 48 };
+
+// ---------------------------------------------------------------- render loop
+function render() {
+  ctx.save();
+  if (G.shake > 0.1) {
+    ctx.translate((Math.random() - 0.5) * G.shake, (Math.random() - 0.5) * G.shake);
+  }
+  if (G.screen === 'title') drawTitle(ctx);
+  else if (G.screen === 'map') drawMap(ctx, G);
+  else if (G.screen === 'battle') drawBattle(ctx, G);
+  else if (G.screen === 'reward') {
+    G.choiceRects = drawChoiceCards(ctx, G,
+      'SHIFT COMPLETE — PICK A CARD',
+      'It joins your menu-deck for the rest of the night. Fused dishes you cook join it too.',
+      G.reward.map((id) => ({ inst: { uid: -1, id, up: false, ferment: 0 } })),
+      'or skip for +15 gold');
+    drawButton(ctx, SKIP_RECT, 'Skip · +15 gold', { hover: G.hover === 'skip', size: 15 });
+  } else if (G.screen === 'shop') {
+    G.choiceRects = drawChoiceCards(ctx, G,
+      'NIGHT MARKET · 进货',
+      'Buy cards for your menu, or use a service below. Prices already include any relic discount.',
+      G.shop.map((s) => ({ inst: { uid: -1, id: s.id, up: false, ferment: 0 }, price: s.price, sold: s.sold })),
+      '');
+    for (const b of SHOP_BUTTONS) {
+      const cost = { shopRemove: 40, shopUpgrade: 35, shopFresh: 25 }[b.id];
+      drawButton(ctx, b.rect, b.label, {
+        hover: G.hover === b.id, primary: b.primary, sub: b.sub, size: 15,
+        disabled: cost != null && G.run.gold < cost,
+      });
+    }
+  } else if (G.screen === 'shelter') {
+    drawChoiceScreen(ctx, 'Rain Shelter', '雨棚 · rest under the awning',
+      'Rain drums on the tarp. Steam rises from a neighbour\'s soup. Take a breath before the next queue.',
+      [
+        { icon: 'soup', label: 'Rest & Eat', sub: '+4 Freshness, +3 Reputation' },
+        { icon: 'flame', label: 'Sharpen a Card', sub: 'Upgrade one card in your deck' },
+        { icon: 'jar', label: 'Ferment Feast', sub: 'Gain a random uncommon card' },
+      ]);
+  } else if (G.screen === 'regular') {
+    drawChoiceScreen(ctx, 'The Old Regular', '老客 · a familiar face',
+      'Old Chen has eaten at your stall for twenty years. Tonight he insists on helping — pick how.',
+      [
+        { icon: 'lantern', label: 'A Gift', sub: 'Gain a random relic' },
+        { icon: 'scale', label: 'Generous Tip', sub: 'Gain 55 gold' },
+        { icon: 'menu', label: 'Honest Advice', sub: 'Remove a card from your deck' },
+      ]);
+  } else if (G.screen === 'end') drawEnd(ctx);
+
+  // floaters + particles
+  for (const p of G.particles) {
+    const a = 1 - p.age / p.life;
+    ctx.globalAlpha = a;
+    if (p.kind === 'heart') text(ctx, '♥', p.x, p.y, p.size, '#ff8fb3');
+    else if (p.kind === 'flame') text(ctx, '🔥', p.x, p.y, p.size, '#ffb347');
+    else if (p.kind === 'coin') text(ctx, '🪙', p.x, p.y, p.size, '#ffd93d');
+    else if (p.kind === 'steam') {
+      ctx.fillStyle = 'rgba(255,244,228,0.5)';
+      circle(ctx, p.x, p.y, p.size * 0.7); ctx.fill();
+    } else text(ctx, '✦', p.x, p.y, p.size, '#ffe9bf');
+  }
+  ctx.globalAlpha = 1;
+  for (const f of G.floaters) {
+    ctx.globalAlpha = Math.max(0, 1 - f.age / 1.5);
+    ctx.shadowColor = 'rgba(0,0,0,0.7)';
+    ctx.shadowBlur = 6;
+    text(ctx, f.str, f.x, f.y - f.age * 44, f.size, f.color);
+    ctx.shadowBlur = 0;
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+
+  if (G.deckView) drawDeckOverlay(ctx);
+  if (G.help) drawHelp(ctx);
+  if (G.paused) drawPause(ctx);
+}
+
+let lastTs = performance.now();
+function frame(ts) {
+  const dt = Math.min(0.05, (ts - lastTs) / 1000);
+  lastTs = ts;
+  if (!G.paused) {
+    G.t += dt;
+    for (const f of G.floaters) f.age += dt;
+    G.floaters = G.floaters.filter((f) => f.age < 1.5);
+    for (const p of G.particles) {
+      p.age += dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += (p.kind === 'coin' ? 320 : -26) * dt;
+    }
+    G.particles = G.particles.filter((p) => p.age < p.life);
+    G.shake = Math.max(0, G.shake - dt * 14);
+    if (G.message && G.t > G.messageUntil) G.message = '';
+  }
+  render();
+  requestAnimationFrame(frame);
+}
+
+// ---------------------------------------------------------------- input
+function toGameCoords(e) {
+  const rect = canvas.getBoundingClientRect();
+  const cx = e.touches ? e.touches[0].clientX : e.clientX;
+  const cy = e.touches ? e.touches[0].clientY : e.clientY;
+  return {
+    x: (cx - rect.left) * (W / rect.width),
+    y: (cy - rect.top) * (H / rect.height),
+  };
+}
+
+function deckPick(uid) {
+  const run = G.run;
+  if (G.deckView === 'remove') {
+    if (G.deckReturn === 'shop') {
+      if (run.gold < 40) { say('Not enough gold.'); return; }
+      run.gold -= 40;
+    }
+    const inst = run.deck.find((c) => c.uid === uid);
+    removeCardFromDeck(run, uid);
+    say(`Removed ${inst ? cardDef(inst).name : 'card'} from your menu.`);
+    sfx.buy();
+  } else if (G.deckView === 'upgrade') {
+    if (G.deckReturn === 'shop') {
+      if (run.gold < 35) { say('Not enough gold.'); return; }
+      if (!upgradeCardInDeck(run, uid)) { say('Already upgraded.'); return; }
+      run.gold -= 35;
+    } else if (!upgradeCardInDeck(run, uid)) { say('Already upgraded.'); return; }
+    say('Card upgraded: +3 serve (signatures also cost less).');
+    sfx.buy();
+  }
+  const back = G.deckReturn;
+  G.deckView = null;
+  G.deckReturn = null;
+  G.hoverCard = null;
+  if (back === 'shelter' || back === 'regular') afterNode();
+  save();
+}
+
+function onClick(mx, my) {
+  initAudio();
+  if (G.help) {
+    if (inRect(mx, my, { x: 540, y: 592, w: 200, h: 44 })) { G.help = false; sfx.click(); }
+    return;
+  }
+  if (G.paused) {
+    if (inRect(mx, my, { x: 500, y: 306, w: 280, h: 48 })) G.paused = false;
+    else if (inRect(mx, my, { x: 500, y: 368, w: 280, h: 48 })) { G.paused = false; G.help = true; }
+    else if (inRect(mx, my, { x: 500, y: 430, w: 280, h: 48 })) {
+      save(); G.paused = false; G.screen = 'title'; G.battle = null;
+    }
+    sfx.click();
+    return;
+  }
+  if (G.deckView) {
+    const hit = (G.deckRects || []).find((r) => inRect(mx, my, r));
+    if (hit && G.deckView !== 'view') deckPick(hit.uid);
+    else if (G.deckView === 'view') { G.deckView = null; G.hoverCard = null; }
+    return;
+  }
+  // top bar buttons on in-run screens
+  if (G.screen !== 'title' && G.screen !== 'end') {
+    if (inRect(mx, my, PAUSE_RECT)) { G.paused = true; sfx.click(); return; }
+    if (inRect(mx, my, MUTE_RECT)) { G.muted = toggleMute(); say(G.muted ? 'Sound off.' : 'Sound on.'); return; }
+  }
+
+  if (G.screen === 'title') {
+    const rowY = G.hasSave ? 612 : 556;
+    for (const b of titleButtons()) {
+      if (!inRect(mx, my, b.rect)) continue;
+      sfx.click();
+      if (b.id === 'new') startRun(G.seed, G.heat, G.quick);
+      else if (b.id === 'help') G.help = true;
+      else if (b.id === 'continue') {
+        const run = deserializeRun(localStorage.getItem(SAVE_KEY) || '');
+        if (run) { G.run = run; G.battle = null; G.screen = 'map'; say('Welcome back to the stall.'); }
+        else { clearSave(); say('Save was unreadable — start a new night.'); }
+      }
+      return;
+    }
+    if (inRect(mx, my, { x: 382, y: rowY, w: 36, h: 34 })) G.heat = Math.max(0, G.heat - 1);
+    else if (inRect(mx, my, { x: 492, y: rowY, w: 36, h: 34 })) G.heat = Math.min(3, G.heat + 1);
+    else if (inRect(mx, my, { x: 556, y: rowY, w: 168, h: 34 })) G.quick = !G.quick;
+    else if (inRect(mx, my, { x: 740, y: rowY, w: 172, h: 34 })) G.seed = Math.floor(Math.random() * 900000) + 1000;
+    sfx.click();
+    return;
+  }
+
+  if (G.screen === 'map') {
+    const nextTier = G.run.tier + 1;
+    if (nextTier < G.run.map.length) {
+      for (const node of G.run.map[nextTier]) {
+        const p = mapNodePos(G.run, node);
+        if (Math.hypot(mx - p.x, my - p.y) < 52) { sfx.click(); chooseNode(node); return; }
+      }
+    }
+    return;
+  }
+
+  if (G.screen === 'battle') {
+    const battle = G.battle;
+    if (inRect(mx, my, END_TURN_RECT)) { doEndTurn(); return; }
+    // hand cards (topmost last)
+    const rects = handRects(battle.hand.length);
+    for (let i = rects.length - 1; i >= 0; i--) {
+      const r = rects[i];
+      const lift = G.sel === i ? 30 : 0;
+      if (inRect(mx, my, { x: r.x, y: r.y - lift, w: r.w, h: r.h })) { selectCard(i); return; }
+    }
+    // customers
+    for (let i = 0; i < battle.customers.length; i++) {
+      const pos = customerPos(battle, i);
+      if (Math.abs(mx - pos.x) < 86 && my > pos.y - 130 && my < pos.y + 96) {
+        if (G.sel != null) tryPlay(G.sel, { type: 'customer', idx: i });
+        else {
+          const c = battle.customers[i];
+          say(`${c.name}: wants ${c.craving.toUpperCase()}, patience ${c.patience}, pays ${c.pay}g${c.critic ? ' — dishes only!' : ''}.`);
+        }
+        return;
+      }
+    }
+    // pots
+    for (let i = 0; i < 3; i++) {
+      const r = potRect(i);
+      if (inRect(mx, my, { x: r.x - 8, y: r.y - 46, w: r.w + 16, h: r.h + 66 })) {
+        if (G.sel != null) { tryPlay(G.sel, { type: 'pot', idx: i }); return; }
+        const pot = battle.pots[i];
+        if (pot.items.length === 2) {
+          const res = cookPot(G.run, battle, i, false);
+          if (!res.ok) { say(res.why); sfx.refused(); }
+          else handleEvents(res.events);
+        } else if (pot.items.length === 1) {
+          if (reclaimPot(battle, i)) { say('Ingredient back in hand.'); sfx.draw(); }
+        } else {
+          say(`${['Wok', 'Grill', 'Dessert'][i]} pot: play two ingredients here, then click to cook and fuse them.`);
+        }
+        return;
+      }
+    }
+    G.sel = null;
+    return;
+  }
+
+  if (G.screen === 'reward') {
+    const hit = (G.choiceRects || []).findIndex((r) => inRect(mx, my, r));
+    if (hit >= 0) {
+      const id = G.reward[hit];
+      addCardToDeck(G.run, id);
+      say(`${CARDS[id].name} joins your menu-deck.`);
+      sfx.buy();
+      afterNode();
+      return;
+    }
+    if (inRect(mx, my, SKIP_RECT)) { G.run.gold += 15; say('Skipped: +15 gold.'); afterNode(); }
+    return;
+  }
+
+  if (G.screen === 'shop') {
+    const hit = (G.choiceRects || []).findIndex((r) => inRect(mx, my, r));
+    if (hit >= 0) {
+      const item = G.shop[hit];
+      if (item.sold) { say('Already sold.'); return; }
+      if (G.run.gold < item.price) { say(`Need ${item.price} gold.`); sfx.refused(); return; }
+      G.run.gold -= item.price;
+      item.sold = true;
+      addCardToDeck(G.run, item.id);
+      say(`Bought ${CARDS[item.id].name} for ${item.price} gold.`);
+      sfx.buy();
+      save();
+      return;
+    }
+    for (const b of SHOP_BUTTONS) {
+      if (!inRect(mx, my, b.rect)) continue;
+      if (b.id === 'shopLeave') { afterNode(); sfx.click(); }
+      else if (b.id === 'shopFresh') {
+        if (G.run.gold < 25) { say('Need 25 gold.'); return; }
+        G.run.gold -= 25;
+        G.run.fresh = Math.min(G.run.maxFresh, G.run.fresh + 3);
+        say('Fresh stock delivered: +3 Freshness.');
+        sfx.buy(); save();
+      } else if (b.id === 'shopRemove') {
+        if (G.run.gold < 40) { say('Need 40 gold.'); return; }
+        G.deckView = 'remove'; G.deckReturn = 'shop';
+      } else if (b.id === 'shopUpgrade') {
+        if (G.run.gold < 35) { say('Need 35 gold.'); return; }
+        G.deckView = 'upgrade'; G.deckReturn = 'shop';
+      }
+      return;
+    }
+    return;
+  }
+
+  if (G.screen === 'shelter' || G.screen === 'regular') {
+    const hit = choiceButtons().findIndex((r) => inRect(mx, my, r));
+    if (hit < 0) return;
+    const run = G.run;
+    sfx.click();
+    if (G.screen === 'shelter') {
+      if (hit === 0) {
+        run.fresh = Math.min(run.maxFresh, run.fresh + 4);
+        run.rep = Math.min(run.maxRep, run.rep + 3);
+        say('Rested: +4 Freshness, +3 Reputation.');
+        afterNode();
+      } else if (hit === 1) {
+        G.deckView = 'upgrade'; G.deckReturn = 'shelter';
+      } else {
+        const rng = new Rng(run.rngState);
+        const pool = Object.keys(CARDS).filter((id) => CARDS[id].rarity === 'uncommon');
+        const id = rng.pick(pool);
+        run.rngState = rng.s;
+        addCardToDeck(run, id);
+        say(`Ferment feast: ${CARDS[id].name} joins your menu.`);
+        afterNode();
+      }
+    } else {
+      if (hit === 0) {
+        const rng = new Rng(run.rngState);
+        const relic = gainRelic(run, rng);
+        run.rngState = rng.s;
+        say(relic ? `Old Chen presses a gift into your hand: ${RELICS[relic].name} — ${RELICS[relic].text}` : 'You already hold every relic. He tips 40 gold instead.');
+        if (!relic) run.gold += 40;
+        afterNode();
+      } else if (hit === 1) {
+        run.gold += 55;
+        say('A generous tip: +55 gold.');
+        afterNode();
+      } else {
+        G.deckView = 'remove'; G.deckReturn = 'regular';
+      }
+    }
+    save();
+    return;
+  }
+
+  if (G.screen === 'end') {
+    if (inRect(mx, my, { x: 440, y: 556, w: 190, h: 50 })) {
+      G.seed = Math.floor(Math.random() * 900000) + 1000;
+      startRun(G.seed, G.heat, G.quick);
+    } else if (inRect(mx, my, { x: 650, y: 556, w: 190, h: 50 })) {
+      G.screen = 'title';
+      G.run = null;
+    }
+  }
+}
+
+function onHover(mx, my) {
+  G.hover = null;
+  G.hoverCard = null;
+  if (G.help) { if (inRect(mx, my, { x: 540, y: 592, w: 200, h: 44 })) G.hover = 'helpBack'; return; }
+  if (G.paused) {
+    if (inRect(mx, my, { x: 500, y: 306, w: 280, h: 48 })) G.hover = 'resume';
+    else if (inRect(mx, my, { x: 500, y: 368, w: 280, h: 48 })) G.hover = 'helpFromPause';
+    else if (inRect(mx, my, { x: 500, y: 430, w: 280, h: 48 })) G.hover = 'quitTitle';
+    return;
+  }
+  if (G.deckView) {
+    const i = (G.deckRects || []).findIndex((r) => inRect(mx, my, r));
+    G.hoverCard = i >= 0 ? i : null;
+    return;
+  }
+  if (G.screen !== 'title' && G.screen !== 'end') {
+    if (inRect(mx, my, PAUSE_RECT)) G.hover = 'pause';
+    if (inRect(mx, my, MUTE_RECT)) G.hover = 'mute';
+  }
+  if (G.screen === 'title') {
+    const rowY = G.hasSave ? 612 : 556;
+    for (const b of titleButtons()) if (inRect(mx, my, b.rect)) G.hover = b.id;
+    if (inRect(mx, my, { x: 382, y: rowY, w: 36, h: 34 })) G.hover = 'heatDown';
+    else if (inRect(mx, my, { x: 492, y: rowY, w: 36, h: 34 })) G.hover = 'heatUp';
+    else if (inRect(mx, my, { x: 556, y: rowY, w: 168, h: 34 })) G.hover = 'quick';
+    else if (inRect(mx, my, { x: 740, y: rowY, w: 172, h: 34 })) G.hover = 'seed';
+  } else if (G.screen === 'battle') {
+    if (inRect(mx, my, END_TURN_RECT)) G.hover = 'endTurn';
+    const rects = handRects(G.battle.hand.length);
+    for (let i = rects.length - 1; i >= 0; i--) {
+      if (inRect(mx, my, rects[i])) { G.hoverCard = i; break; }
+    }
+  } else if (G.screen === 'reward' || G.screen === 'shop') {
+    const i = (G.choiceRects || []).findIndex((r) => inRect(mx, my, r));
+    G.hoverCard = i >= 0 ? i : null;
+    if (G.screen === 'reward' && inRect(mx, my, SKIP_RECT)) G.hover = 'skip';
+    if (G.screen === 'shop') for (const b of SHOP_BUTTONS) if (inRect(mx, my, b.rect)) G.hover = b.id;
+  } else if (G.screen === 'shelter' || G.screen === 'regular') {
+    const i = choiceButtons().findIndex((r) => inRect(mx, my, r));
+    G.hoverCard = i >= 0 ? i : null;
+  } else if (G.screen === 'end') {
+    if (inRect(mx, my, { x: 440, y: 556, w: 190, h: 50 })) G.hover = 'again';
+    else if (inRect(mx, my, { x: 650, y: 556, w: 190, h: 50 })) G.hover = 'toTitle';
+  }
+  canvas.style.cursor = (G.hover || G.hoverCard != null) ? 'pointer' : 'default';
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+  const { x, y } = toGameCoords(e);
+  onClick(x, y);
+});
+canvas.addEventListener('pointermove', (e) => {
+  const { x, y } = toGameCoords(e);
+  onHover(x, y);
+});
+
+window.addEventListener('keydown', (e) => {
+  const key = e.key.toLowerCase();
+  if (key === 'm') { initAudio(); G.muted = toggleMute(); say(G.muted ? 'Sound off.' : 'Sound on.'); return; }
+  if (key === 'escape') {
+    if (G.help) G.help = false;
+    else if (G.deckView) { G.deckView = null; G.deckReturn = null; }
+    else if (G.paused) G.paused = false;
+    else G.sel = null;
+    return;
+  }
+  if (key === 'p' && G.screen !== 'title') { G.paused = !G.paused; return; }
+  if (G.paused || G.help) return;
+  if (key === 'd' && G.run && G.screen !== 'title' && G.screen !== 'end') {
+    G.deckView = G.deckView ? null : 'view';
+    return;
+  }
+  if (G.screen === 'title' && (key === 'enter' || key === ' ')) {
+    e.preventDefault();
+    initAudio();
+    startRun(G.seed, G.heat, G.quick);
+    return;
+  }
+  if (G.screen !== 'battle' || G.deckView) return;
+  initAudio();
+  const battle = G.battle;
+  if (/^[1-9]$/.test(key)) {
+    const i = Number(key) - 1;
+    if (i < battle.hand.length) selectCard(i);
+  } else if (key === ' ') {
+    e.preventDefault();
+    doEndTurn();
+  } else if (key === 'enter' && G.sel != null) {
+    selectCard(G.sel); // plays self-target cards
+  } else if (['q', 'w', 'e'].includes(key) && G.sel != null) {
+    tryPlay(G.sel, { type: 'pot', idx: 'qwe'.indexOf(key) });
+  } else if (['z', 'x', 'c'].includes(key) && G.sel != null) {
+    const idx = 'zxc'.indexOf(key);
+    if (idx < battle.customers.length) tryPlay(G.sel, { type: 'customer', idx });
+  }
+});
+
+// ---------------------------------------------------------------- screenshot staging
+// ?shot=cover|map|market|boss&seed=N stages a real, playable state for the
+// entry screenshots (the same code paths a player reaches).
+function stageShot(kind, seed) {
+  G.run = newRun(seed, 0, false);
+  const run = G.run;
+  if (kind === 'map') {
+    run.tier = 2;
+    run.gold = 132; run.rep = 17; run.fresh = 9;
+    run.relics = ['brass_ladle', 'red_lantern', 'clay_jar'];
+    run.deck.push(makeCard('pork'), makeCard('lantern_noodles'), makeCard('bigwok'));
+    G.screen = 'map';
+    return;
+  }
+  if (kind === 'market') {
+    run.tier = 2;
+    run.gold = 168; run.rep = 18;
+    run.relics = ['old_scale', 'queue_rope'];
+    G.shop = ['pork', 'platter', 'blueflame', 'mango'].map((id) => ({ id, price: cardPrice(run, id), sold: false }));
+    G.screen = 'shop';
+    G.hoverCard = 1;
+    return;
+  }
+  if (kind === 'boss') {
+    run.tier = run.map.length - 1;
+    run.gold = 96; run.rep = 15; run.fresh = 8;
+    run.relics = ['brass_ladle', 'three_lamps', 'gold_chopsticks', 'red_lantern'];
+    run.deck.push(makeCard('pork'), makeCard('platter'), makeCard('lantern_noodles'), makeCard('bigwok'));
+    G.battle = startBattle(run, { type: 'boss', tier: run.tier, idx: 0 });
+    const b = G.battle;
+    b.bossPhase = 1;
+    b.customers[0].bossPhase = 1;
+    b.customers[0].craving = 'fancy';
+    b.customers[0].appetite = 38;
+    b.customers[0].filled = 17;
+    b.customers[0].patience = 7;
+    b.turn = 4;
+    b.pots[0].items = [makeCard('chili'), makeCard('pork')];
+    b.pots[2].items = [makeCard('mango')];
+    b.hand = ['platter', 'fan', 'glaze', 'tofu', 'dumplings'].map((id) => makeCard(id));
+    b.hand[3].ferment = 3;
+    b.flame = 3;
+    b.log = ['Phase 1 · Hygiene Check — passed!', 'Ledger Audit: taxes 6 gold each turn.', 'Fusion ready in the WOK pot.'];
+    G.screen = 'battle';
+    G.sel = 0;
+    return;
+  }
+  // cover: mid-shift battle, fusion ready, queue with intents, full hand
+  run.tier = 3;
+  run.gold = 124; run.rep = 18; run.fresh = 9;
+  run.relics = ['brass_ladle', 'red_lantern'];
+  run.deck.push(makeCard('pork'), makeCard('lantern_noodles'), makeCard('mango'));
+  G.battle = startBattle(run, { type: 'stall', tier: 3, idx: 0 });
+  const b = G.battle;
+  b.event = null;
+  b.served = 2; b.quota = 6; b.turn = 3;
+  const looks = [
+    { type: 'spicefan', name: 'Spice Hunter', craving: 'spicy', appetite: 17, filled: 9, patience: 3, pay: 22, look: 21, hue: 0, build: 1.0, mood: 'pleased' },
+    { type: 'critic', name: 'Picky Critic', craving: 'fancy', appetite: 22, filled: 0, patience: 5, pay: 38, look: 55, hue: 260, build: 0.95, mood: 'stern', critic: true },
+    { type: 'couple', name: 'Sweet Couple', craving: 'sweet', appetite: 14, filled: 6, patience: 4, pay: 20, look: 34, hue: 300, build: 0.95, mood: 'delighted' },
+  ];
+  b.customers = looks.map((c) => ({ uid: 9000 + c.look, maxPatience: c.patience, matched: false, influencer: false, cn: '', ...c }));
+  b.queue = [
+    { name: 'Night Driver', craving: 'hot' },
+    { name: 'Hungry Student', craving: 'cheap' },
+    { name: 'Lost Tourist', craving: 'fancy' },
+  ];
+  b.pots[0].items = [makeCard('chili'), makeCard('pork')];
+  b.pots[0].bonus = 3; b.pots[0].tags = ['spicy'];
+  b.pots[1].items = [makeCard('squid')];
+  b.pots[1].heat = 2;
+  b.pots[2].items = [makeCard('taro'), makeCard('mango')];
+  b.hand = ['lantern_noodles', 'fan', 'glaze', 'tofu', 'dumplings'].map((id) => makeCard(id));
+  b.hand[3].ferment = 2;
+  b.flame = 3;
+  b.log = [
+    'Served Spice Hunter for 9 (craving matched!)',
+    'Chili Pepper into the WOK pot (2/2).',
+    'Fusion ready: Firecracker Pork.',
+    'Kept cards ferment and grow stronger.',
+  ];
+  G.screen = 'battle';
+  G.sel = 0;
+}
+
+const shot = params.get('shot');
+if (shot) {
+  stageShot(shot, Number(params.get('seed') || 7));
+} else if (params.get('seed')) {
+  G.seed = Number(params.get('seed'));
+}
+
+// Test hooks (also handy for curious players in the console).
+window.render_game_to_text = () => JSON.stringify({
+  screen: G.screen,
+  gold: G.run?.gold, rep: G.run?.rep, fresh: G.run?.fresh,
+  tier: G.run?.tier, deck: G.run?.deck.length, relics: G.run?.relics,
+  battle: G.battle ? {
+    turn: G.battle.turn, flame: G.battle.flame, served: G.battle.served, quota: G.battle.quota,
+    hand: G.battle.hand.map((c) => cardDef(c).name),
+    customers: G.battle.customers.map((c) => `${c.name} wants ${c.craving} ${c.filled}/${c.appetite} patience ${c.patience}`),
+    pots: G.battle.pots.map((p) => p.items.map((c) => cardDef(c).name)),
+    result: G.battle.result,
+  } : null,
+});
+window.advanceTime = (ms) => { G.t += ms / 1000; render(); };
+
+requestAnimationFrame(frame);
