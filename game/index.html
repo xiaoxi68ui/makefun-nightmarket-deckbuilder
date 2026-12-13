@@ -16,6 +16,17 @@
     user-select: none;
     -webkit-user-select: none;
   }
+  /* Portrait phones: the stall is landscape; say so in the empty space
+     instead of shrinking touch targets without a word. */
+  @media (orientation: portrait) and (max-width: 700px) {
+    body::after {
+      content: 'Rotate your phone for a bigger stall';
+      position: fixed; left: 0; right: 0; bottom: 28px;
+      text-align: center; color: rgba(255,233,191,0.85);
+      font: 700 15px "Trebuchet MS", Verdana, sans-serif;
+      pointer-events: none;
+    }
+  }
   /* Read aloud, never shown: the status line screen readers announce. */
   #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 </style>

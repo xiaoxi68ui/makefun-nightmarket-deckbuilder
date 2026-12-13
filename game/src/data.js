@@ -94,7 +94,7 @@ export const CARDS = {
   combo_feast: { name: 'Lantern Combo Feast', kind: 'signature', rarity: 'rare', cost: 2, serve: 14, tags: ['fancy', 'hot'], icon: 'platter', text: 'Serve 14, +4 per lit combo lantern (max +12).' },
   pepper_buns: { name: 'Pepper Buns', kind: 'signature', rarity: 'uncommon', cost: 2, serve: 13, tags: ['spicy', 'smoky'], icon: 'dumpling', text: 'Serve 13. Crackling clay-oven crust.' },
   mango_sticky: { name: 'Mango Sticky Rice', kind: 'signature', rarity: 'uncommon', cost: 2, serve: 13, tags: ['sweet', 'fancy'], icon: 'stickyrice', text: 'Serve 13. Coconut gloss, ripe mango.' },
-  herbal_soup: { name: 'Midnight Herbal Soup', kind: 'signature', rarity: 'rare', cost: 2, serve: 16, tags: ['fresh', 'hot'], icon: 'soup', text: 'Serve 16. Restores the whole queue.' },
+  herbal_soup: { name: 'Midnight Herbal Soup', kind: 'signature', rarity: 'rare', cost: 2, serve: 16, tags: ['fresh', 'hot'], icon: 'soup', text: 'Serve 16. Whole queue +1 patience.' },
 
   // ---- Equipment (10): powers for this shift ------------------------------
   bigwok:   { name: 'Bigger Wok', kind: 'equipment', rarity: 'uncommon', cost: 1, icon: 'bigwok',  text: 'Power: fused dishes serve +3.' },
@@ -119,10 +119,10 @@ export const STARTER_DECK = [
 // Named fusions: two ingredient ids (any order) in the right lane shine.
 export const FUSION_RECIPES = {
   'chili+pork':    { name: 'Firecracker Pork', bonus: 6 },
-  'noodle+egg':    { name: 'Golden Fried Noodles', bonus: 5 },
+  'egg+noodle':    { name: 'Golden Fried Noodles', bonus: 5 },
   'mango+taro':    { name: 'Mango Taro Sago', bonus: 6 },
-  'squid+chili':   { name: 'Volcano Squid', bonus: 6 },
-  'tofu+pepper':   { name: 'Numbing Tofu', bonus: 6 },
+  'chili+squid':   { name: 'Volcano Squid', bonus: 6 },
+  'pepper+tofu':   { name: 'Numbing Tofu', bonus: 6 },
   'corn+pork':     { name: 'Lantern Corn Ribs', bonus: 5 },
   'ginger+scallion': { name: 'Ginger Scallion Pot', bonus: 5 },
   'egg+scallion':  { name: 'Scallion Omelette', bonus: 4 },
@@ -148,7 +148,7 @@ export const RELICS = {
   clay_jar:     { name: 'Clay Ferment Jar', icon: 'jar',     text: 'Fermentation grows +1 more.' },
   gold_chopsticks: { name: 'Gold Chopsticks', icon: 'sticks', text: 'Tips are +50% (rounded up).' },
   rain_tarp:    { name: 'Rain Tarp', icon: 'tarp',    text: 'Rain never closes your dessert lane.' },
-  old_scale:    { name: 'Old Brass Scale',  icon: 'scale',   text: 'Shop prices are 25% cheaper.' },
+  old_scale:    { name: 'Old Brass Scale',  icon: 'scale',   text: 'Shop card prices are 25% cheaper.' },
   chili_string: { name: 'Chili String', icon: 'chili',   text: 'SPICY serves deal +3 satisfaction.' },
   sugar_jar:    { name: 'Sugar Jar',   icon: 'sugar',   text: 'SWEET serves deal +3 satisfaction.' },
   queue_rope:   { name: 'Queue Rope', icon: 'rope',    text: 'Customers arrive with +1 patience.' },
@@ -207,9 +207,9 @@ export const EVENTS = [
   { id: 'rain',         title: 'Sudden Rain',          text: 'Rain hisses on the awning. Your DESSERT lane is closed this shift (unless a Rain Tarp says otherwise).' },
   { id: 'influencer',   title: 'Influencer Live!',     text: 'A streamer is filming your stall. Orders pay double, but patience is razor thin.' },
   { id: 'festival',     title: 'Lantern Festival',     text: 'The whole street glows. Every customer pays +4 gold tonight.' },
-  { id: 'combo_rush',   title: 'Combo Rush Hour',      text: 'The street is chanting for streaks: every craving match lights a combo lantern, and 3 lanterns burst into Flame + a draw.' },
+  { id: 'combo_rush',   title: 'Combo Rush Hour',      text: 'The street is chanting for streaks: every craving match lights two combo lanterns, and 3 lanterns burst into Flame + a draw.' },
   { id: 'heatwave',     title: 'Heatwave Night',       text: 'Still, heavy air. Everyone wants something SWEET or FRESH; cravings shift.' },
-  { id: 'blackout', title: 'Lantern Blackout', text: 'The street goes dark for a breath. Start with 1 less Flame, but every serve pays +2 gold.' },
+  { id: 'blackout', title: 'Lantern Blackout', text: 'The street goes dark for a breath. Start with 1 less Flame, but satisfied customers pay +2 gold.' },
   { id: 'wedding', title: 'Wedding Banquet', text: 'A wedding party floods the lane. Every customer pays +6 gold.' },
   { id: 'exam_night', title: 'Exam Night', text: 'Students cram under your lanterns. Cravings shift toward CHEAP.' },
   { id: 'typhoon', title: 'Typhoon Gusts', text: 'Wind scatters the coals. Your GRILL lane is closed this shift.' },

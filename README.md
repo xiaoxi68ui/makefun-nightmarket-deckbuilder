@@ -44,9 +44,12 @@ menu** — and the menu rewrites itself while you cook.
 ## Play
 
 Keyboard, mouse and touch all work: click a card, then click its target (a
-customer to serve, a pot to fuse or season; click a full pot to cook).
-Keys `1–9` pick a card, `Q/W/E` aim at pots, `Z/X/C` at customers,
-`Space` ends the turn, `A` opens the Atlas, `D` views your deck, `P` pauses, `M` mutes.
+customer or intent card to serve, a pot or fusion preview to fuse, season,
+cook or reclaim). Keys `1–9`/`0` or `Tab` pick a card, `Q/W/E` aim at pots
+(and cook/reclaim with no card picked), `Z/X/C` at customers, `Space` ends
+the turn, `1–3` choose rooms/rewards, `A` opens the Atlas, `D` views your
+deck, `P` pauses, `M` mutes. Quitting from pause replays the current stop
+from the last map checkpoint.
 
 Everything is procedural: the lantern-lit street, queueing customers with
 distinct builds and expressions, steaming pots, card illustrations, and a

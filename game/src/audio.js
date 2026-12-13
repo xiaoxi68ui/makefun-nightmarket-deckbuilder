@@ -19,22 +19,58 @@ const ROOT = 220; // A3
 function freq(semi) { return ROOT * Math.pow(2, semi / 12); }
 
 export function initAudio() {
-  if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
-  const AC = window.AudioContext || window.webkitAudioContext;
-  if (!AC) return;
-  ctx = new AC();
-  master = ctx.createGain();
-  master.gain.value = muted ? 0 : 0.9;
-  master.connect(ctx.destination);
-  musicGain = ctx.createGain();
-  musicGain.gain.value = 0.34;
-  musicGain.connect(master);
-  nextNoteAt = ctx.currentTime + 0.1;
-  timer = setInterval(schedule, 90);
+  // Audio must never block play: a throwing AudioContext (restricted
+  // iframe, dead device) degrades to silence, clicks still land.
+  try {
+    if (ctx) {
+      if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+        const resumed = ctx.resume();
+        if (resumed && resumed.catch) resumed.catch(() => {});
+      }
+      return;
+    }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    ctx = new AC();
+    master = ctx.createGain();
+    master.gain.value = muted ? 0 : 0.9;
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -18; comp.ratio.value = 4; comp.attack.value = 0.004; comp.release.value = 0.18;
+    master.connect(comp); comp.connect(ctx.destination);
+    startAmbience();
+    musicGain = ctx.createGain();
+    musicGain.gain.value = 0.34;
+    musicGain.connect(master);
+    nextNoteAt = ctx.currentTime + 0.1;
+    timer = setInterval(schedule, 90);
+  } catch {
+    ctx = null; master = null; musicGain = null;
+    if (timer) { clearInterval(timer); timer = null; }
+  }
 }
 
+// Market ambience layer: filtered crowd murmur + distant sizzle bed,
+// ducked far under the music so the stall feels alive, never noisy.
+function startAmbience() {
+  const len = ctx.sampleRate * 3;
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const d = buf.getChannelData(0);
+  let last = 0;
+  for (let i = 0; i < len; i++) { const w = Math.random() * 2 - 1; last = (last + 0.035 * w) / 1.035; d[i] = last * 3.2; }
+  const src = ctx.createBufferSource(); src.buffer = buf; src.loop = true;
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 620;
+  const g = ctx.createGain(); g.gain.value = 0.055;
+  const lfo = ctx.createOscillator(); lfo.frequency.value = 0.13;
+  const lfoG = ctx.createGain(); lfoG.gain.value = 0.022;
+  lfo.connect(lfoG); lfoG.connect(g.gain);
+  src.connect(lp); lp.connect(g); g.connect(master);
+  src.start(); lfo.start();
+}
 function schedule() {
-  if (!ctx) return;
+  if (!ctx || !musicGain) return;
+  // A backgrounded tab throttles setInterval: on return, skip the missed
+  // bars instead of scheduling thousands of past notes in one burst.
+  if (nextNoteAt < ctx.currentTime - 0.4) nextNoteAt = ctx.currentTime + 0.05;
   while (nextNoteAt < ctx.currentTime + 0.28) {
     const s = step % 32;
     pluck(freq(MELODY[s]), nextNoteAt, 0.16, 'triangle');
@@ -100,7 +136,7 @@ export function toggleMute() {
 export function isMuted() { return muted; }
 
 function tone(f, dur, vol, type = 'sine', slideTo = null, delay = 0) {
-  if (!ctx || muted) return;
+  if (!ctx || !master || muted) return;
   const at = ctx.currentTime + delay;
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
@@ -114,7 +150,7 @@ function tone(f, dur, vol, type = 'sine', slideTo = null, delay = 0) {
 }
 
 function noiseBurst(dur, vol, filterFreq, type = 'bandpass') {
-  if (!ctx || muted) return;
+  if (!ctx || !master || muted) return;
   const len = Math.floor(ctx.sampleRate * dur);
   const buf = ctx.createBuffer(1, len, ctx.sampleRate);
   const data = buf.getChannelData(0);
@@ -131,9 +167,9 @@ function noiseBurst(dur, vol, filterFreq, type = 'bandpass') {
 export const sfx = {
   select() { tone(660, 0.07, 0.08, 'triangle'); },
   play() { noiseBurst(0.16, 0.16, 2600); tone(392, 0.1, 0.07, 'triangle'); },
-  sizzle() { noiseBurst(0.5, 0.22, 4200, 'highpass'); },
+  sizzle() { noiseBurst(0.5, 0.22, 4200, 'highpass'); noiseBurst(0.34, 0.1, 1800); tone(196, 0.18, 0.035, 'sine', 147); },
   fuse() { tone(523, 0.16, 0.12, 'triangle'); tone(659, 0.18, 0.12, 'triangle', null, 0.08); tone(784, 0.3, 0.14, 'triangle', null, 0.16); noiseBurst(0.4, 0.14, 3800, 'highpass'); },
-  serve() { tone(587, 0.12, 0.1, 'sine', 880); },
+  serve() { tone(587, 0.12, 0.1, 'sine', 880); tone(1174, 0.16, 0.045, 'sine', null, 0.05); noiseBurst(0.12, 0.05, 3400, 'highpass'); },
   coin() { tone(1318, 0.09, 0.1, 'square'); tone(1760, 0.22, 0.09, 'square', null, 0.07); },
   refused() { tone(196, 0.22, 0.12, 'sawtooth', 147); },
   storm() { tone(330, 0.3, 0.12, 'sawtooth', 165); noiseBurst(0.25, 0.1, 700, 'lowpass'); },
@@ -147,5 +183,5 @@ export const sfx = {
   comboBurst() { [659, 784, 988, 1318].forEach((f, i) => tone(f, 0.34, 0.13, 'triangle', null, i * 0.07)); noiseBurst(0.3, 0.1, 5000, 'highpass'); },
   ferment() { [0, 1, 2, 3].forEach((i) => tone(520 + i * 150, 0.11, 0.055, 'sine', 760 + i * 170, i * 0.055)); },
   whoosh() { noiseBurst(0.18, 0.09, 1500, 'bandpass'); },
-  stamp() { tone(118, 0.24, 0.2, 'sine', 62); noiseBurst(0.12, 0.12, 500, 'lowpass'); },
+  stamp() { tone(118, 0.24, 0.2, 'sine', 62); noiseBurst(0.12, 0.12, 500, 'lowpass'); tone(784, 0.34, 0.07, 'triangle', null, 0.1); tone(1046, 0.42, 0.06, 'sine', null, 0.18); },
 };
