@@ -356,7 +356,7 @@ const ICONS = {
     ctx.fillStyle = '#fdf3df'; rr(ctx, -8, 4, 16, 14, 3); ctx.fill();
     ctx.fillStyle = '#2c1a12';
     ctx.font = '700 11px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('酱', 0, 15);
+    ctx.fillText('SOY', 0, 15);
   },
   mint(ctx) {
     for (const [x, y, a] of [[-12, 4, -0.7], [0, -8, 0], [12, 4, 0.7], [-6, 13, -0.3], [7, 13, 0.3]]) {
@@ -454,7 +454,7 @@ const ICONS = {
     rr(ctx, -24, -17, 48, 34, 9); ctx.stroke();
     ctx.fillStyle = '#ffe3ef';
     ctx.font = '700 17px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('夜市', 0, 6);
+    ctx.fillText('MENU', 0, 6);
     ctx.restore();
   },
   icebox(ctx) {
@@ -499,7 +499,7 @@ const ICONS = {
     ellipse(ctx, 0, 16, 10, 7.4); ctx.fill();
     ctx.fillStyle = '#8a5a16';
     ctx.font = '700 10px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('福', 0, 19.5);
+    ctx.fillText('LUCK', 0, 19.5);
   },
   stool(ctx) {
     ctx.fillStyle = '#2e7fa8';
@@ -553,7 +553,7 @@ const ICONS = {
     ctx.fillStyle = '#fdf3df'; rr(ctx, -9, 2, 18, 14, 3); ctx.fill();
     ctx.fillStyle = '#a9603c';
     ctx.font = '700 11px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('酵', 0, 13);
+    ctx.fillText('F+', 0, 13);
   },
   sticks(ctx) {
     ctx.strokeStyle = '#e8b13c'; ctx.lineWidth = 4.4;
@@ -626,6 +626,6 @@ const ICONS = {
     ctx.fillStyle = '#fdf3df'; circle(ctx, 3, 8, 7.4); ctx.fill();
     ctx.fillStyle = '#c73e4e';
     ctx.font = '700 9px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('茶', 3, 11.4);
+    ctx.fillText('TEA', 3, 11.4);
   },
 };

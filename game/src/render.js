@@ -4,7 +4,7 @@
 // hit-tests exactly what is drawn.
 
 import { CARDS, RELICS, LANES, TAGS, RARITY, NODE_TYPES, BOSS_PHASES } from './data.js';
-import { cardDef, serveValue, cardCost, fusionPreview, legalTargets } from './logic.js';
+import { cardDef, serveValue, cardCost, fusionPreview, legalTargets, stallLevel } from './logic.js';
 import { rr, circle, ellipse, drawBackground, drawNeonSign, drawPerson, drawPot, drawLantern, drawStool, shade } from './art.js';
 import { drawIcon } from './icons.js';
 
@@ -21,29 +21,123 @@ const KIND_LABEL = {
   signature: 'SIGNATURE', equipment: 'EQUIPMENT',
 };
 
+export const QUANTITY_LABEL = 'POOL: 42 CARDS · 15 RELICS · 9 STOPS · DAWN BOSS';
+// Focal discipline: reds are muted terracotta everywhere except the one
+// bright banner / stamp, so a thumbnail has exactly one loud element.
+export const MUTED_RED = '#b85c4a';
+export const MUTED_RED_SOFT = '#c47a68';
+// The combo lanterns hang on a real string above the three stations.
+export const COMBO_LANTERN_XS = [480, 640, 800];
+export const BANNER_Y = 190; // banner bottom (232) stays above customer heads
+
+// Card text geometry: the name column starts clear of the cost orb and the
+// kind/rarity line is fitted inside the card, so no label is ever clipped
+// or pressed under a badge at any card size (hand, shop, deck overlay).
+export function cardTextLayout(w) {
+  const scale = w / 124;
+  const orbRight = 33 * scale; // cost orb centre 17 + radius 14.5 + margin
+  return {
+    scale, orbRight,
+    nameCx: (orbRight + w - 5 * scale) / 2,
+    nameMaxW: w - 5 * scale - orbRight,
+    kindMaxW: w - 16 * scale,
+  };
+}
+export function fitFontSize(ctx, str, maxW, size, weight = 700) {
+  let s = size;
+  ctx.font = `${weight} ${s}px ${FONT}`;
+  while (ctx.measureText(str).width > maxW && s > 7) {
+    s -= 0.5;
+    ctx.font = `${weight} ${s}px ${FONT}`;
+  }
+  return s;
+}
+// Map rooms read by silhouette first: one shape per room type.
+export const NODE_SHAPES = {
+  open: 'circle', stall: 'circle', challenge: 'diamond', market: 'square',
+  shelter: 'arch', regular: 'hexagon', boss: 'starburst',
+};
+export function nodeShape(node) { return NODE_SHAPES[node.type] || 'circle'; }
+export function nodeShapePath(ctx, shape, x, y, r) {
+  ctx.beginPath();
+  if (shape === 'diamond') {
+    ctx.moveTo(x, y - r * 1.12); ctx.lineTo(x + r * 0.92, y);
+    ctx.lineTo(x, y + r * 1.12); ctx.lineTo(x - r * 0.92, y); ctx.closePath();
+  } else if (shape === 'square') {
+    const q = r * 0.88, c = r * 0.30;
+    ctx.moveTo(x - q + c, y - q); ctx.lineTo(x + q - c, y - q);
+    ctx.quadraticCurveTo(x + q, y - q, x + q, y - q + c);
+    ctx.lineTo(x + q, y + q - c); ctx.quadraticCurveTo(x + q, y + q, x + q - c, y + q);
+    ctx.lineTo(x - q + c, y + q); ctx.quadraticCurveTo(x - q, y + q, x - q, y + q - c);
+    ctx.lineTo(x - q, y - q + c); ctx.quadraticCurveTo(x - q, y - q, x - q + c, y - q);
+    ctx.closePath();
+  } else if (shape === 'arch') { // shelter roofline
+    ctx.moveTo(x - r * 0.92, y + r * 0.92); ctx.lineTo(x - r * 0.92, y - r * 0.18);
+    ctx.quadraticCurveTo(x - r * 0.92, y - r * 1.05, x, y - r * 1.05);
+    ctx.quadraticCurveTo(x + r * 0.92, y - r * 1.05, x + r * 0.92, y - r * 0.18);
+    ctx.lineTo(x + r * 0.92, y + r * 0.92); ctx.closePath();
+  } else if (shape === 'hexagon' || shape === 'starburst') {
+    const n = shape === 'hexagon' ? 6 : 16;
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 - Math.PI / 2;
+      const rad = shape === 'starburst' && i % 2 ? r * 0.82 : r * 1.08;
+      const px = x + Math.cos(a) * rad, py = y + Math.sin(a) * rad;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  } else {
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+  }
+}
+// Everything the dawn ledger proves, derived from the real run state.
+export function settlementSummary(run) {
+  const rating = Math.max(1, Math.min(5,
+    Math.round((run.rep / run.maxRep + run.fresh / run.maxFresh) / 2 * 5)));
+  const servedCards = run.deck.filter((c) => cardDef(c).serve != null);
+  const best = servedCards.reduce((a, c) =>
+    (!a || serveValue(c) > serveValue(a) ? c : a), null);
+  const comp = {};
+  for (const c of run.deck) comp[cardDef(c).kind] = (comp[cardDef(c).kind] || 0) + 1;
+  const deckComp = ['ingredient', 'signature', 'fire', 'seasoning', 'equipment']
+    .filter((k) => comp[k]).map((k) => `${comp[k]} ${KIND_LABEL[k].toLowerCase()}`).join(' · ');
+  return {
+    rating,
+    ratingReason: `Reputation ${run.rep}/${run.maxRep} · Freshness ${run.fresh}/${run.maxFresh}`,
+    bestDish: best ? `${cardDef(best).name} · SERVE ${serveValue(best)}` : 'no dish served',
+    deckComp,
+    review: rating >= 5 ? '\u201cBest stall on the street.\u201d — Picky Critic'
+      : rating >= 4 ? '\u201cWorth queueing for at dawn.\u201d — Lost Tourist'
+      : rating >= 3 ? '\u201cHot, fast, a little chaotic.\u201d — Night Driver'
+      : '\u201cThe lanterns stayed lit. Barely.\u201d — Market Auntie',
+    bossPhases: BOSS_PHASES.map((ph) => ph.name.replace(/^Phase \d+ · /, '')),
+  };
+}
+
 // ---------------------------------------------------------------- layout
 export function customerPos(battle, i) {
-  if (battle.isBoss) return { x: 600, y: 326, s: 1.08 };
-  const xs = [330, 640, 950];
-  return { x: xs[i] || 640, y: 316, s: 0.98 };
+  // Customers are the subject: head-to-waist alone is ~30% of frame height,
+  // fully visible above the pots; the banner never cuts across a face.
+  if (battle.isBoss) return { x: 500, y: 406, s: 1.95 };
+  const xs = [320, 640, 960];
+  return { x: xs[i] || 640, y: 372, s: 1.6 };
 }
 export function potRect(i) {
-  const xs = [330, 640, 950];
-  return { x: xs[i] - 118, y: 404, w: 236, h: 92, cx: xs[i] };
+  const xs = [320, 640, 960];
+  return { x: xs[i] - 128, y: 442, w: 256, h: 64, cx: xs[i] };
 }
 export function handRects(n) {
-  const w = 124, h = 172;
-  const gap = n <= 5 ? 132 : Math.max(76, Math.min(132, 760 / n));
+  const w = 146, h = 190;
+  const gap = n <= 5 ? 154 : Math.max(84, Math.min(154, 880 / n));
   const total = gap * (n - 1) + w;
   const x0 = (W - total) / 2;
   const rects = [];
   for (let i = 0; i < n; i++) {
     const f = n === 1 ? 0 : (i / (n - 1)) * 2 - 1;
-    rects.push({ x: x0 + i * gap, y: H - h - 8 + Math.abs(f) * 14, w, h, rot: f * 0.045 });
+    rects.push({ x: x0 + i * gap, y: H - h - 8 + Math.abs(f) * 6, w, h, rot: f * 0.045 });
   }
   return rects;
 }
-export const END_TURN_RECT = { x: 1108, y: 566, w: 152, h: 64 };
+export const END_TURN_RECT = { x: 1108, y: 552, w: 152, h: 64 };
 export const PAUSE_RECT = { x: 1188, y: 7, w: 38, h: 34 };
 export const MUTE_RECT = { x: 1142, y: 7, w: 38, h: 34 };
 
@@ -78,9 +172,12 @@ export function panel(ctx, x, y, w, h, fill = 'rgba(22,17,42,0.88)', border = 'r
   rr(ctx, x, y, w, h, 14); ctx.stroke();
 }
 export function drawButton(ctx, r, label, opts = {}) {
-  const { hover, disabled, primary, sub } = opts;
+  const { hover, disabled, primary, sub, quiet } = opts;
   const grad = ctx.createLinearGradient(0, r.y, 0, r.y + r.h);
   if (disabled) { grad.addColorStop(0, '#4a4458'); grad.addColorStop(1, '#353040'); }
+  else if (quiet) { // desaturated: never competes with the one bright focal
+    grad.addColorStop(0, hover ? '#9a6a44' : '#7d5636'); grad.addColorStop(1, hover ? '#7d4f2e' : '#5f3f28');
+  }
   else if (primary) { grad.addColorStop(0, hover ? '#ffb347' : '#f59a3c'); grad.addColorStop(1, hover ? '#f07830' : '#d96a24'); }
   else { grad.addColorStop(0, hover ? '#4a3f78' : '#3a3162'); grad.addColorStop(1, hover ? '#372c5e' : '#2a2249'); }
   ctx.fillStyle = 'rgba(5,3,14,0.5)';
@@ -101,6 +198,48 @@ function chip(ctx, x, y, label, color) {
   rr(ctx, x, y, w, 17, 8.5); ctx.fill();
   text(ctx, label, x + w / 2, y + 9, 10.5, '#1d1428');
   return w;
+}
+
+export function turnLedger(run, battle) {
+  const handTotal = battle.hand.reduce((a, c) => a + (cardDef(c).serve != null ? serveValue(c) : 0), 0);
+  const need = battle.customers.reduce((a, c) => a + Math.max(0, c.appetite - c.filled), 0);
+  const pays = battle.customers.reduce((a, c) => a + (c.pay || 0), 0);
+  return { handTotal, need, pays, short: Math.max(0, need - handTotal) };
+}
+export function synergyLabel(run, inst) {
+  const def = cardDef(inst);
+  const deckDefs = run.deck.map((c) => cardDef(c));
+  for (const tag of def.tags || []) {
+    const n = deckDefs.filter((d) => (d.tags || []).includes(tag)).length;
+    if (n >= 2) return `SYNERGY ${TAGS[tag].label} x${n}`;
+  }
+  if (def.lane && def.lane !== 'any') {
+    const lane = LANES.find((l) => l.id === def.lane);
+    const n = deckDefs.filter((d) => d.lane === def.lane).length;
+    return `${lane.name} LANE x${n}`;
+  }
+  const kindN = deckDefs.filter((d) => d.kind === def.kind).length;
+  return `${KIND_LABEL[def.kind]} x${kindN} IN DECK`;
+}
+export function nodeRewardLabel(node, run) {
+  // Real numbers from the rules: quota grows with depth, the shift bonus is
+  // 18 + depth*4 gold, challenges serve two more for a relic.
+  const quota = (run && run.quick ? 4 : 5) + Math.floor(node.tier / 3);
+  // Stall pills rotate which true number they headline (quota / bonus /
+  // shift) so the route does not read as one repeated label.
+  const stallLabel = [
+    `SERVE ${quota} · PICK CARD`,
+    `CARD + ${18 + node.tier * 4}g BONUS`,
+    `SHIFT ${node.tier + 1} · SERVE ${quota}`,
+  ][node.tier % 3];
+  return {
+    open: `SERVE ${quota} · PICK CARD`,
+    stall: stallLabel,
+    challenge: `SERVE ${quota + 2} · WIN RELIC`,
+    market: 'BUY · REMOVE 40g',
+    shelter: '+4 FRESH · +3 REP', regular: 'RELIC / 55 GOLD',
+    boss: '3 PHASES · FINAL',
+  }[node.type] || '';
 }
 
 // ---------------------------------------------------------------- cards
@@ -140,23 +279,95 @@ export function drawCard(ctx, inst, x, y, w, h, opts = {}) {
   ctx.fillRect(0, 0, w, 40 * scale);
   ctx.fillStyle = 'rgba(255,255,255,0.16)';
   ctx.fillRect(0, 0, w, 13 * scale);
-  // illustration window
-  const artGrad = ctx.createRadialGradient(w / 2, 72 * scale, 6, w / 2, 72 * scale, 62 * scale);
-  artGrad.addColorStop(0, '#4a3566');
-  artGrad.addColorStop(0.7, '#2b1f4d');
-  artGrad.addColorStop(1, '#1d1538');
+  // illustration window: a food close-up, taller on big choice cards
+  const artY = 43 * scale;
+  const artH = Math.max(46 * scale, h * 0.30);
+  const artCY = artY + artH / 2;
+  const artGrad = ctx.createRadialGradient(w / 2, artCY, 6, w / 2, artCY, w * 0.62);
+  artGrad.addColorStop(0, '#5a4076');
+  artGrad.addColorStop(0.62, '#2b1f4d');
+  artGrad.addColorStop(1, '#180f30');
   ctx.fillStyle = artGrad;
-  ctx.fillRect(6 * scale, 43 * scale, w - 12 * scale, 60 * scale);
-  // tiny lanterns in the art window
-  drawLantern(ctx, 17 * scale, 58 * scale, 6.4 * scale, '#ff5a47', opts.t || 0, x);
-  drawLantern(ctx, w - 17 * scale, 58 * scale, 6.4 * scale, '#ffb347', opts.t || 0, x + 9);
+  ctx.fillRect(6 * scale, artY, w - 12 * scale, artH);
+  // warm lantern light from the top corners, same source on every card
+  for (const lx of [17 * scale, w - 17 * scale]) {
+    const lg = ctx.createRadialGradient(lx, artY + 12 * scale, 2, lx, artY + 12 * scale, 34 * scale);
+    lg.addColorStop(0, 'rgba(255,190,110,0.5)');
+    lg.addColorStop(1, 'rgba(255,160,80,0)');
+    ctx.fillStyle = lg;
+    circle(ctx, lx, artY + 12 * scale, 34 * scale); ctx.fill();
+  }
+  // bokeh depth behind the dish: soft out-of-focus market lights
+  for (const [bx, by, br, bc] of [[0.16,0.30,13,'rgba(255,170,90,0.20)'],[0.84,0.24,16,'rgba(255,120,150,0.16)'],[0.70,0.62,10,'rgba(120,220,200,0.14)'],[0.28,0.68,9,'rgba(255,210,120,0.16)']]) {
+    const bg = ctx.createRadialGradient(w*bx, artY+artH*by, 1, w*bx, artY+artH*by, br*scale);
+    bg.addColorStop(0, bc); bg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = bg; circle(ctx, w*bx, artY+artH*by, br*scale); ctx.fill();
+  }
+  drawLantern(ctx, 17 * scale, artY + 15 * scale, 6.4 * scale, '#ff5a47', opts.t || 0, x);
+  drawLantern(ctx, w - 17 * scale, artY + 15 * scale, 6.4 * scale, '#ffb347', opts.t || 0, x + 9);
+  // serving plate + contact shadow under the dish
+  ctx.fillStyle = 'rgba(6,3,16,0.55)';
+  ellipse(ctx, w / 2, artY + artH - 9 * scale, w * 0.30, 6 * scale); ctx.fill();
+  const plate = ctx.createLinearGradient(0, artY + artH - 20 * scale, 0, artY + artH - 4 * scale);
+  plate.addColorStop(0, '#f7ecd4'); plate.addColorStop(1, '#c9b18c');
+  ctx.fillStyle = plate;
+  ellipse(ctx, w / 2, artY + artH - 11 * scale, w * 0.32, 8.5 * scale); ctx.fill();
+  ctx.strokeStyle = 'rgba(120,85,40,0.65)'; ctx.lineWidth = 1.6 * scale;
+  ellipse(ctx, w / 2, artY + artH - 11 * scale, w * 0.32, 8.5 * scale); ctx.stroke();
+  // sauce gloss + garnish flecks: the dish reads as food, not a flat glyph
+  ctx.fillStyle = 'rgba(255,170,90,0.20)';
+  ellipse(ctx, w / 2, artY + artH - 16 * scale, w * 0.24, 6 * scale); ctx.fill();
+  // wooden table surface + grain under the plate
+  const table = ctx.createLinearGradient(0, artY + artH - 14 * scale, 0, artY + artH);
+  table.addColorStop(0, 'rgba(122,74,38,0.85)'); table.addColorStop(1, 'rgba(74,42,22,0.95)');
+  ctx.fillStyle = table;
+  ctx.fillRect(6 * scale, artY + artH - 13 * scale, w - 12 * scale, 13 * scale);
+  ctx.strokeStyle = 'rgba(46,26,14,0.55)'; ctx.lineWidth = 1.1 * scale;
+  for (let gx = 14; gx < w / scale - 10; gx += 17) {
+    ctx.beginPath(); ctx.moveTo(gx * scale, artY + artH - 12 * scale);
+    ctx.lineTo((gx + 5) * scale, artY + artH - 1 * scale); ctx.stroke();
+  }
   ctx.restore();
-  drawIcon(ctx, def.icon, w / 2, 74 * scale, 27 * scale);
+  // chopsticks resting on the plate rim, glossy sauce streak on the dish
+  ctx.strokeStyle = '#8a5a34'; ctx.lineCap = 'round';
+  ctx.lineWidth = 3.2 * scale;
+  ctx.beginPath(); ctx.moveTo(w * 0.66, artY + 9 * scale); ctx.lineTo(w * 0.52, artY + artH - 15 * scale); ctx.stroke();
+  ctx.lineWidth = 2.6 * scale;
+  ctx.beginPath(); ctx.moveTo(w * 0.74, artY + 12 * scale); ctx.lineTo(w * 0.57, artY + artH - 13 * scale); ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,214,160,0.85)'; ctx.lineWidth = 2.4 * scale;
+  ctx.beginPath();
+  ctx.arc(w / 2 - 6 * scale, artCY - 8 * scale, 17 * scale, Math.PI * 1.05, Math.PI * 1.55);
+  ctx.stroke();
+  ctx.save();
+  ctx.globalAlpha = 0.35;
+  ctx.translate(2.4 * scale, 3.2 * scale);
+  drawIcon(ctx, def.icon, w / 2, artCY - 4 * scale, Math.min(46 * scale, artH * 0.50));
+  ctx.restore();
+  drawIcon(ctx, def.icon, w / 2, artCY - 4 * scale, Math.min(46 * scale, artH * 0.50));
+  for (const [gx, gy, gc] of [[-30, 8, '#57c785'], [-18, 14, '#ff8a5e'], [22, 12, '#57c785'], [32, 5, '#ffd93d']]) {
+    ctx.fillStyle = gc;
+    ellipse(ctx, w / 2 + gx * scale, artCY + gy * scale, 3.4 * scale, 1.8 * scale); ctx.fill();
+  }
+  ctx.fillStyle = 'rgba(255,255,255,0.20)';
+  ellipse(ctx, w / 2 - 14 * scale, artCY - 18 * scale, 13 * scale, 4.4 * scale); ctx.fill();
+  // steam curls over the dish
+  ctx.strokeStyle = 'rgba(255,244,228,0.72)';
+  ctx.lineWidth = 2.8 * scale; ctx.lineCap = 'round';
+  for (const dx of [-16, 0, 16]) {
+    const sx = w / 2 + dx * scale;
+    const sway = Math.sin((opts.t || 0) * 2.2 + dx + x) * 3 * scale;
+    ctx.beginPath();
+    ctx.moveTo(sx, artY + 20 * scale);
+    ctx.quadraticCurveTo(sx + sway, artY + 12 * scale, sx - sway, artY + 5 * scale);
+    ctx.stroke();
+  }
 
   // name (up to two lines) + cost orb
   ctx.textBaseline = 'middle';
+  const layout = cardTextLayout(w);
   const nameSize = (def.name.length > 17 ? 12.4 : 13.6) * scale;
-  wrapText(ctx, def.name + (inst.up ? ' +' : ''), w / 2 + 8 * scale, 13 * scale, w - 34 * scale, 14 * scale, nameSize, '#ffffff');
+  wrapText(ctx, def.name + (inst.up ? ' +' : ''), layout.nameCx, 13 * scale,
+    layout.nameMaxW, 14 * scale, nameSize, '#ffffff');
   const cost = cardCost(inst);
   const orb = ctx.createRadialGradient(14 * scale, 12 * scale, 2, 17 * scale, 16 * scale, 17 * scale);
   orb.addColorStop(0, '#ffe9a8'); orb.addColorStop(0.55, '#ffb347'); orb.addColorStop(1, '#e06a1e');
@@ -167,15 +378,12 @@ export function drawCard(ctx, inst, x, y, w, h, opts = {}) {
   text(ctx, String(cost), 17 * scale, 17 * scale, 17 * scale, '#4a2405');
   text(ctx, 'FLAME', 17 * scale, 35 * scale, 7.4 * scale, 'rgba(255,255,255,0.9)');
 
-  // kind line
-  const kindFull = `${KIND_LABEL[def.kind]} · ${rarity.label}${def.cn ? ' · ' + def.cn : ''}`;
-  ctx.font = `700 ${9.6 * scale}px ${FONT}`;
-  const kindLine = ctx.measureText(kindFull).width <= w - 46 * scale
-    ? kindFull : `${KIND_LABEL[def.kind]} · ${rarity.label}`;
-  text(ctx, kindLine, w / 2 - 6 * scale, 112 * scale, 9.2 * scale, kindColor);
-
-  // rules text
-  wrapText(ctx, def.text, w / 2, 126 * scale, w - 16 * scale, 13 * scale, 11 * scale, '#3d2f22', 'center', 600);
+  // kind line + rules, below the art window whatever its height
+  const kindY = artY + artH + 11 * scale;
+  const kindFull = `${KIND_LABEL[def.kind]} · ${rarity.label}`;
+  const kindSize = fitFontSize(ctx, kindFull, layout.kindMaxW, 9.2 * scale);
+  text(ctx, kindFull, 8 * scale, kindY, kindSize, kindColor, 'left');
+  wrapText(ctx, def.text, w / 2, kindY + 12 * scale, w - 16 * scale, 11.8 * scale, 10.8 * scale, '#3d2f22', 'center', 600);
 
   // tag chips
   const tags = def.tags || [];
@@ -196,17 +404,30 @@ export function drawCard(ctx, inst, x, y, w, h, opts = {}) {
   // serve number badge
   if (def.serve != null) {
     const val = serveValue(inst);
-    ctx.fillStyle = '#c73e2e';
-    circle(ctx, w - 16 * scale, 96 * scale, 15 * scale); ctx.fill();
+    const badgeY = artY + artH - 17 * scale;
+    ctx.fillStyle = MUTED_RED;
+    circle(ctx, w - 17 * scale, badgeY, 15 * scale); ctx.fill();
     ctx.strokeStyle = '#fff3df'; ctx.lineWidth = 2.2;
-    circle(ctx, w - 16 * scale, 96 * scale, 15 * scale); ctx.stroke();
-    text(ctx, String(val), w - 16 * scale, 97 * scale, 16 * scale, '#ffffff');
+    circle(ctx, w - 17 * scale, badgeY, 15 * scale); ctx.stroke();
+    text(ctx, String(val), w - 17 * scale, badgeY + 1, 16 * scale, '#ffffff');
   }
   // ferment badge
   if (inst.ferment > 0) {
     ctx.fillStyle = '#2e8a4d';
-    rr(ctx, 5 * scale, 46 * scale, 56 * scale, 19 * scale, 9 * scale); ctx.fill();
-    text(ctx, `FERMENT+${inst.ferment}`, 33 * scale, 56 * scale, 9 * scale, '#eaffef');
+    rr(ctx, 5 * scale, artY + 3 * scale, 56 * scale, 19 * scale, 9 * scale); ctx.fill();
+    text(ctx, `FERMENT+${inst.ferment}`, 33 * scale, artY + 13 * scale, 9 * scale, '#eaffef');
+  }
+  // foil sheen on rare/signature: a diagonal light sweep, illustration-grade
+  if (def.rarity === 'rare' || def.kind === 'signature') {
+    ctx.save(); rr(ctx, 0, 0, w, h, 13 * scale); ctx.clip();
+    const sheen = ctx.createLinearGradient(0, 0, w, h);
+    sheen.addColorStop(0, 'rgba(255,255,255,0)'); sheen.addColorStop(0.42, 'rgba(255,240,200,0.16)');
+    sheen.addColorStop(0.55, 'rgba(255,255,255,0.05)'); sheen.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = sheen; ctx.fillRect(0, 0, w, h); ctx.restore();
+  }
+  if (opts.muted) { // shop: only the signature dish stays fully bright
+    ctx.fillStyle = 'rgba(26,19,52,0.20)';
+    rr(ctx, 0, 0, w, h, 13 * scale); ctx.fill();
   }
   ctx.restore();
 }
@@ -214,66 +435,82 @@ export function drawCard(ctx, inst, x, y, w, h, opts = {}) {
 // ---------------------------------------------------------------- top bar
 export function drawTopBar(ctx, G) {
   const { run, battle, t } = G;
+  if (G.shot) {
+    // Cinematic shot frame: no HUD strip at all. The cover keeps only the
+    // title + quantity proof; map/shop/settle already carry their own.
+    if (G.screen === 'battle') {
+      drawLantern(ctx, 34, 30, 15, '#ff5a47', t, 0);
+      text(ctx, 'THREE LANTERNS', 60, 24, 21, '#ffe9bf', 'left');
+      text(ctx, QUANTITY_LABEL, 60, 48, 14, '#ffd93d', 'left', 800);
+    }
+    return;
+  }
   ctx.fillStyle = 'rgba(14,10,32,0.92)';
   ctx.fillRect(0, 0, W, 48);
   ctx.fillStyle = 'rgba(255,190,120,0.35)';
   ctx.fillRect(0, 47, W, 1.6);
   drawLantern(ctx, 30, 24, 13, '#ff5a47', t, 0);
-  text(ctx, 'THREE LANTERNS', 52, 24, 16, '#ffe9bf', 'left');
-  text(ctx, '夜市摊主', 236, 25, 13, 'rgba(255,220,190,0.75)', 'left', 600);
+  text(ctx, 'THREE LANTERNS', 52, 16, 16, '#ffe9bf', 'left');
+  // quantity proof as a readable subtitle, not top-bar small print
+  text(ctx, QUANTITY_LABEL, 52, 36, 12.5, 'rgba(255,220,190,0.95)', 'left', 800);
 
   const stats = [
     ['🪙 GOLD', String(run.gold), '#ffd93d'],
     ['★ REPUTATION', `${run.rep}/${run.maxRep}`, '#ff8fb3'],
     ['🌿 FRESHNESS', `${run.fresh}/${run.maxFresh}`, '#5ee08a'],
   ];
-  let x = 318;
+  let x = 438;
   for (const [label, val, color] of stats) {
     text(ctx, label, x, 15, 10.5, 'rgba(230,225,255,0.75)', 'left');
     text(ctx, val, x, 34, 17, color, 'left');
-    x += label.length > 11 ? 138 : 104;
+    x += label.length > 11 ? 122 : 92;
   }
   if (battle) {
     text(ctx, battle.isBoss ? 'DAWN INSPECTION' : `SERVED ${battle.served}/${battle.quota}`,
-      742, 15, 10.5, 'rgba(230,225,255,0.75)', 'left');
+      806, 15, 10.5, 'rgba(230,225,255,0.75)', 'left');
     // quota pips
     for (let i = 0; i < battle.quota; i++) {
       ctx.fillStyle = i < battle.served ? '#ffd93d' : 'rgba(255,255,255,0.22)';
-      circle(ctx, 748 + i * 17, 34, 6); ctx.fill();
+      circle(ctx, 812 + i * 15, 34, 5.5); ctx.fill();
     }
-    text(ctx, `DECK ${battle.drawPile.length}`, 872, 15, 10.5, 'rgba(230,225,255,0.75)', 'left');
-    text(ctx, `DISCARD ${battle.discard.length}`, 872, 34, 13, '#cdbcf5', 'left', 600);
-    text(ctx, `TURN ${battle.turn}`, 972, 24, 14, '#ffe9bf', 'left');
+    text(ctx, `YOUR DECK ${run.deck.length} CARDS`, 900, 15, 10.5, 'rgba(230,225,255,0.85)', 'left', 800);
+    text(ctx, `draw ${battle.drawPile.length} · discard ${battle.discard.length}`, 900, 34, 12, '#cdbcf5', 'left', 600);
+    text(ctx, `TURN ${battle.turn}`, 1058, 24, 14, '#ffe9bf', 'left');
   } else {
-    text(ctx, `MENU-DECK ${run.deck.length} cards`, 760, 24, 14, '#cdbcf5', 'left', 600);
-    text(ctx, run.quick ? 'QUICK NIGHT' : 'ONE NIGHT', 920, 24, 13, '#ffe9bf', 'left', 600);
-    if (run.heat > 0) text(ctx, `HEAT ${'🌶'.repeat(run.heat)}`, 1028, 24, 13, '#ff8a7a', 'left');
+    text(ctx, `YOUR DECK ${run.deck.length} CARDS`, 806, 24, 14, '#cdbcf5', 'left', 800);
+    text(ctx, run.quick ? 'QUICK NIGHT' : 'ONE NIGHT', 972, 24, 13, '#ffe9bf', 'left', 600);
+    if (run.heat > 0) text(ctx, `HEAT ${'🌶'.repeat(run.heat)}`, 1064, 24, 13, '#c47a68', 'left');
   }
   drawButton(ctx, MUTE_RECT, G.muted ? '✕' : '♪', { hover: G.hover === 'mute', size: 17 });
   drawButton(ctx, PAUSE_RECT, '❚❚', { hover: G.hover === 'pause', size: 13 });
 }
 
 // Relic strip (small icons with tooltip-less labels on hover handled in main).
-export function drawRelics(ctx, run, x, y, maxW) {
+export function drawRelics(ctx, run, x, y, maxW, named = false) {
   if (!run.relics.length) {
     text(ctx, 'No relics yet — win a Challenge.', x, y + 16, 12, 'rgba(230,225,255,0.55)', 'left', 600);
     return;
   }
-  run.relics.forEach((id, i) => {
-    const rx = x + i * 46;
-    if (rx > x + maxW - 40) return;
+  let rx = x;
+  run.relics.forEach((id) => {
+    const name = RELICS[id].name;
+    ctx.font = `700 12px ${FONT}`;
+    const slot = named ? 46 + ctx.measureText(name).width + 18 : 46;
+    if (rx + slot > x + maxW) return;
     ctx.fillStyle = 'rgba(42,32,74,0.9)';
     circle(ctx, rx + 19, y + 19, 19); ctx.fill();
     ctx.strokeStyle = 'rgba(255,205,130,0.65)'; ctx.lineWidth = 1.6;
     circle(ctx, rx + 19, y + 19, 19); ctx.stroke();
     drawIcon(ctx, RELICS[id].icon, rx + 19, y + 19, 14);
+    if (named) text(ctx, name, rx + 44, y + 20, 12, '#ffe9bf', 'left', 700);
+    rx += slot;
   });
 }
 
 // ---------------------------------------------------------------- battle
-function drawIntent(ctx, cust, x, y, battle) {
+function drawIntent(ctx, cust, x, y, battle, shot = false) {
   const tag = TAGS[cust.craving];
-  const w = 232, h = 86;
+  const w = cust.type === 'boss' ? 300 : 252, h = 76;
   const bx = x - w / 2, by = y;
   ctx.fillStyle = 'rgba(5,3,14,0.4)';
   rr(ctx, bx + 3, by + 4, w, h, 13); ctx.fill();
@@ -288,69 +525,164 @@ function drawIntent(ctx, cust, x, y, battle) {
   ctx.moveTo(x - 10, by + h - 2); ctx.lineTo(x + 2, by + h + 13); ctx.lineTo(x + 13, by + h - 2);
   ctx.closePath(); ctx.fill();
 
-  text(ctx, cust.name.toUpperCase(), x, by + 15, 13.5, '#33241a');
+  text(ctx, cust.name.toUpperCase(), x, by + 12, 14, '#33241a');
   // intent line: craving chip + patience + pay
   const label = `INTENT: wants ${tag.label}`;
   ctx.font = `700 12.5px ${FONT}`;
   const lw = ctx.measureText(label).width;
-  ctx.fillStyle = tag.color;
-  rr(ctx, x - lw / 2 - 7, by + 25, lw + 14, 21, 10); ctx.fill();
-  text(ctx, label, x, by + 36, 12.5, '#241428');
+  ctx.fillStyle = shot ? 'rgba(232,214,190,0.95)' : tag.color;
+  rr(ctx, x - lw / 2 - 7, by + 20, lw + 14, 19, 9.5); ctx.fill();
+  text(ctx, label, x, by + 30, 12, '#241428');
   const patienceTxt = cust.type === 'boss'
     ? `phase patience ${cust.patience}`
-    : `leaves in ${cust.patience} turn${cust.patience === 1 ? '' : 's'} · pays ${cust.pay}g${cust.critic ? ' · DISHES ONLY' : ''}${cust.influencer ? ' · LIVE!' : ''}`;
-  text(ctx, patienceTxt, x, by + 56, 11.5, cust.patience <= 1 ? '#c92a1d' : '#6a5138', 'center', 700);
+    : `${cust.patience} turn${cust.patience === 1 ? '' : 's'} left · pays ${cust.pay}g${cust.critic ? ' · DISHES ONLY' : ''}${cust.influencer ? ' · LIVE!' : ''}`;
+  text(ctx, patienceTxt, x, by + 47, 12, cust.patience <= 1 ? MUTED_RED : '#6a5138', 'center', 800);
   // satisfaction bar
   const bw = w - 34;
   ctx.fillStyle = 'rgba(60,40,20,0.18)';
-  rr(ctx, x - bw / 2, by + 66, bw, 11, 5.5); ctx.fill();
+  rr(ctx, x - bw / 2, by + 54, bw, 10, 5); ctx.fill();
   const frac = Math.min(1, cust.filled / cust.appetite);
   const grad = ctx.createLinearGradient(x - bw / 2, 0, x + bw / 2, 0);
   grad.addColorStop(0, '#f59a3c'); grad.addColorStop(1, '#57c785');
   ctx.fillStyle = grad;
-  if (frac > 0) { rr(ctx, x - bw / 2, by + 66, Math.max(11, bw * frac), 11, 5.5); ctx.fill(); }
-  text(ctx, `${Math.min(cust.filled, cust.appetite)}/${cust.appetite}`, x, by + 72, 10, '#33241a');
+  if (frac > 0) { rr(ctx, x - bw / 2, by + 54, Math.max(12, bw * frac), 10, 5); ctx.fill(); }
+  text(ctx, `${Math.min(cust.filled, cust.appetite)}/${cust.appetite}`, x - 38, by + 69, 13, '#33241a');
+  const need = Math.max(0, cust.appetite - cust.filled);
+  text(ctx, need ? `NEEDS ${need} MORE` : 'FULL!', x + 56, by + 69, 14.5, need ? MUTED_RED : '#2e8a4d');
 }
 
 export function drawBattle(ctx, G) {
   const { run, battle, t } = G;
+  // Screenshot staging collapses side panels into quiet edge pills: the
+  // frame reads customers -> banner -> hand -> ledger, nothing else loud.
+  const shot = !!G.shot;
   drawBackground(ctx, W, H, t, {
     rain: battle.event && battle.event.id === 'rain',
     boss: battle.isBoss,
   });
-  drawNeonSign(ctx, 640, 86, t);
 
-  // boss phase tracker / event banner
-  if (battle.isBoss) {
-    const phase = BOSS_PHASES[battle.bossPhase];
-    panel(ctx, 330, 118, 620, 54, 'rgba(30,16,44,0.92)', 'rgba(255,120,120,0.6)');
-    text(ctx, `${phase.name}  ${phase.cn}`, 640, 136, 17, '#ffd7d7');
-    text(ctx, phase.intent, 640, 157, 12.5, 'rgba(255,235,220,0.9)', 'center', 600);
-    for (let i = 0; i < 3; i++) {
-      ctx.fillStyle = i < battle.bossPhase ? '#57c785' : i === battle.bossPhase ? '#ffd93d' : 'rgba(255,255,255,0.25)';
-      circle(ctx, 596 + i * 44, 186, 9); ctx.fill();
-      text(ctx, String(i + 1), 596 + i * 44, 187, 11, '#241428');
+  // COMBO LANTERNS: a real lantern string over the three stations. Every
+  // craving match lights one; three lit = burst (+1 Flame, draw 1). No
+  // panel — the lanterns themselves are the meter.
+  {
+    const combo = battle.combo || 0;
+    const lit = combo % 3 === 0 && combo > 0 ? 3 : combo % 3;
+    // sagging string across the stall
+    ctx.strokeStyle = 'rgba(12,8,24,0.9)'; ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(300, 54);
+    ctx.quadraticCurveTo(640, 102, 980, 54);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,205,140,0.35)'; ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(300, 55.5);
+    ctx.quadraticCurveTo(640, 103.5, 980, 55.5);
+    ctx.stroke();
+    // one small label pill on the string (event title rides along here);
+    // shot mode drops it: the lit lanterns + banner sub already say combo
+    const label = battle.event && !battle.isBoss
+      ? `\u26a0 ${battle.event.title} \u00b7 COMBO x${combo}`
+      : combo >= 2 ? `LANTERN COMBO x${combo} \u00b7 BURST NEXT!`
+      : combo > 0 ? `LANTERN COMBO x${combo}` : 'LANTERN COMBO \u00b7 match cravings to light them';
+    ctx.font = `900 12.5px ${FONT}`;
+    const lw = ctx.measureText(label).width + 30;
+    if (!shot) {
+    ctx.fillStyle = 'rgba(20,13,40,0.92)';
+    rr(ctx, 640 - lw / 2, 50, lw, 23, 11.5); ctx.fill();
+    ctx.strokeStyle = combo >= 2 ? '#ffd93d' : 'rgba(255,190,120,0.5)'; ctx.lineWidth = 1.6;
+    rr(ctx, 640 - lw / 2, 50, lw, 23, 11.5); ctx.stroke();
+    text(ctx, label, 640, 62, 12.5, combo >= 2 ? '#ffd93d' : '#ffe9bf');
     }
-  } else if (battle.event) {
-    panel(ctx, 392, 116, 496, 40, 'rgba(30,16,44,0.85)', 'rgba(199,125,255,0.55)');
-    text(ctx, `⚠ ${battle.event.title}`, 640, 137, 15, '#e6ccff');
-  }
-
-  // queue preview (right) and shift log (left)
-  if (!battle.isBoss && battle.queue.length) {
-    panel(ctx, 1088, 118, 178, 34 + Math.min(4, battle.queue.length) * 21, 'rgba(18,14,40,0.82)');
-    text(ctx, 'NEXT IN QUEUE', 1177, 136, 11, 'rgba(230,225,255,0.8)');
-    battle.queue.slice(0, 4).forEach((c, i) => {
-      text(ctx, `${c.name} · ${TAGS[c.craving].label}`, 1100, 158 + i * 21, 11, '#e9e2ff', 'left', 600);
+    const cols = ['#ff5a47', '#ffb347', '#ff8fb3'];
+    COMBO_LANTERN_XS.forEach((lx, i) => {
+      const ly = shot ? 68 : 88;
+      if (i < lit) {
+        const glow = ctx.createRadialGradient(lx, ly, 4, lx, ly, 52);
+        glow.addColorStop(0, 'rgba(255,205,90,0.75)');
+        glow.addColorStop(1, 'rgba(255,160,60,0)');
+        ctx.fillStyle = glow; circle(ctx, lx, ly, 52); ctx.fill();
+        drawLantern(ctx, lx, ly, 21, cols[i], t, i * 2);
+      } else {
+        ctx.save();
+        ctx.globalAlpha = 0.5;
+        drawLantern(ctx, lx, ly, 19, '#6a5f7d', t, i * 2);
+        ctx.restore();
+      }
     });
   }
-  panel(ctx, 14, 118, 192, 132, 'rgba(18,14,40,0.78)');
-  text(ctx, 'STALL LOG', 26, 134, 11, 'rgba(230,225,255,0.8)', 'left');
-  let logY = 153;
-  for (const l of battle.log.slice(-5)) {
-    if (logY > 238) break;
-    const n = wrapText(ctx, l, 26, logY, 170, 13, 10.5, 'rgba(240,235,255,0.88)', 'left', 600);
-    logY += n * 13 + 4;
+
+  // boss phase tracker (below the lantern string, clear of the inspector)
+  if (battle.isBoss) {
+    const phase = BOSS_PHASES[battle.bossPhase];
+    panel(ctx, 360, 116, 560, 44, 'rgba(30,16,44,0.92)', 'rgba(255,120,120,0.6)');
+    text(ctx, phase.name.toUpperCase(), 640, 129, 18, MUTED_RED_SOFT);
+    text(ctx, phase.intent, 640, 148, 12, 'rgba(255,235,220,0.9)', 'center', 600);
+    for (let i = 0; i < 3; i++) {
+      ctx.fillStyle = i < battle.bossPhase ? '#57c785' : i === battle.bossPhase ? '#ffd93d' : 'rgba(255,255,255,0.25)';
+      circle(ctx, 596 + i * 44, 172, 9); ctx.fill();
+      text(ctx, String(i + 1), 596 + i * 44, 173, 11, '#241428');
+    }
+    // dawn window + permit board fill the right side behind the intent card
+    const dawn = ctx.createRadialGradient(812, 356, 10, 812, 356, 130);
+    dawn.addColorStop(0, 'rgba(255,214,140,0.55)');
+    dawn.addColorStop(0.55, 'rgba(255,150,90,0.22)');
+    dawn.addColorStop(1, 'rgba(255,130,90,0)');
+    ctx.fillStyle = dawn; circle(ctx, 812, 356, 130); ctx.fill();
+    ctx.fillStyle = '#ffd9a0'; circle(ctx, 812, 372, 30); ctx.fill();
+    panel(ctx, 856, 298, 236, 74, 'rgba(34,24,18,0.92)', 'rgba(255,205,110,0.6)');
+    text(ctx, 'STALL PERMIT', 974, 316, 12, '#ffd93d');
+    text(ctx, battle.bossPhase >= 2 ? 'FINAL STAMP PENDING' : `PHASE ${battle.bossPhase + 1} OF 3`,
+      974, 338, 14, '#fff3cf');
+    text(ctx, 'pass all three phases', 974, 356, 11, 'rgba(255,240,220,0.85)', 'center', 600);
+  }
+
+  // queue preview chips (right) — who is coming, what they want
+  if (!shot && !battle.isBoss && battle.queue.length) {
+    panel(ctx, 1104, 106, 162, 36 + Math.min(3, battle.queue.length) * 23, 'rgba(18,14,40,0.55)', 'rgba(255,190,120,0.16)');
+    text(ctx, 'NEXT IN QUEUE', 1185, 122, 11, 'rgba(230,225,255,0.85)');
+    battle.queue.slice(0, 3).forEach((c, i) => {
+      text(ctx, `${c.name}`, 1116, 145 + i * 23, 11.5, '#e9e2ff', 'left', 700);
+      text(ctx, TAGS[c.craving].label, 1254, 145 + i * 23, 11, TAGS[c.craving].color, 'right', 800);
+    });
+  }
+  // FERMENT JAR: kept cards visibly bubble stronger (left entity).
+  // In shot mode it shrinks to one quiet pill; the +n still proves it.
+  {
+    const totalFerment = battle.hand.reduce((a, c) => a + (c.ferment || 0), 0);
+    if (shot) {
+      // deleted in shot frame: FERMENT+2 badge on the kept card proves it
+    } else {
+    panel(ctx, 14, 106, 156, 98, 'rgba(14,26,22,0.58)', 'rgba(94,224,138,0.20)');
+    text(ctx, 'FERMENT JAR', 92, 122, 12, '#9df0b8');
+    // jar body with bubbling liquid
+    ctx.fillStyle = 'rgba(190,230,205,0.22)';
+    rr(ctx, 52, 132, 80, 54, 14); ctx.fill();
+    const lvl = Math.min(1, totalFerment / 10);
+    ctx.fillStyle = 'rgba(64,190,110,0.75)';
+    rr(ctx, 56, 182 - 46 * Math.max(0.16, lvl), 72, 46 * Math.max(0.16, lvl), 10); ctx.fill();
+    for (let i = 0; i < 9; i++) {
+      const bx = 64 + ((i * 37) % 56);
+      const by = 180 - ((t * 26 + i * 19) % 42);
+      ctx.fillStyle = 'rgba(230,255,238,0.75)';
+      circle(ctx, bx, by, 2.6 + (i % 3)); ctx.fill();
+    }
+    ctx.strokeStyle = 'rgba(220,255,232,0.8)'; ctx.lineWidth = 2.4;
+    rr(ctx, 52, 132, 80, 54, 14); ctx.stroke();
+    ctx.fillStyle = '#8a5a34'; rr(ctx, 46, 126, 92, 12, 5); ctx.fill();
+    ctx.strokeStyle = 'rgba(8,40,24,0.9)'; ctx.lineWidth = 5;
+    ctx.font = `900 25px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.strokeText(`+${totalFerment}`, 92, 160);
+    text(ctx, `+${totalFerment}`, 92, 160, 25, '#ffffff');
+    text(ctx, 'kept cards grow', 92, 196, 11, 'rgba(220,255,232,0.9)', 'center', 700);
+    }
+  }
+  // stall level sign: the stall visibly upgrades through the night
+  if (!shot) {
+    const lvl = stallLevel(run);
+    panel(ctx, 14, 210, 156, 38, 'rgba(24,14,40,0.55)', 'rgba(255,205,110,0.18)');
+    text(ctx, `STALL Lv.${lvl}`, 92, 223, 14, '#ffd93d');
+    text(ctx, `${'★'.repeat(lvl)}${'☆'.repeat(5 - lvl)}  ${run.stats.served} served`, 92, 239, 11.5,
+      'rgba(255,240,220,0.9)', 'center', 700);
   }
 
   // customers + intents
@@ -358,18 +690,24 @@ export function drawBattle(ctx, G) {
   const legal = sel ? legalTargets(battle, sel) : null;
   battle.customers.forEach((cust, i) => {
     const pos = customerPos(battle, i);
-    const targetable = legal && legal.customers.includes(i);
+    const targetable = !shot && legal && legal.customers.includes(i);
     if (targetable) {
       const pulse = 0.6 + 0.4 * Math.sin(t * 6);
       ctx.strokeStyle = `rgba(255,217,61,${pulse})`;
       ctx.lineWidth = 3.4;
-      ellipse(ctx, pos.x, pos.y + 88, 66, 15); ctx.stroke();
+      ellipse(ctx, pos.x, pos.y + 96, 72, 16); ctx.stroke();
     }
     drawPerson(ctx, pos.x, pos.y, pos.s, cust, t);
-    drawIntent(ctx, cust, battle.isBoss ? 935 : pos.x, battle.isBoss ? 206 : 146, battle);
+    if (battle.isBoss) {
+      ctx.strokeStyle = 'rgba(255,217,61,0.85)'; ctx.lineWidth = 2.6; ctx.setLineDash([7, 6]);
+      ctx.beginPath(); ctx.moveTo(812, 248); ctx.quadraticCurveTo(690, 262, pos.x + 66, pos.y - 84); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#ffd93d'; circle(ctx, pos.x + 66, pos.y - 84, 5); ctx.fill();
+    }
+    drawIntent(ctx, cust, battle.isBoss ? 958 : pos.x, battle.isBoss ? 210 : 96, battle, shot);
     if (targetable) {
-      const tabX = battle.isBoss ? 935 : pos.x;
-      const tabY = battle.isBoss ? 202 : 142;
+      const tabX = battle.isBoss ? 960 : pos.x - 88;
+      const tabY = battle.isBoss ? 206 : 102;
       ctx.fillStyle = '#ffd93d';
       rr(ctx, tabX - 42, tabY - 13, 84, 24, 12); ctx.fill();
       text(ctx, '▼ SERVE', tabX, tabY, 13, '#4a2c05');
@@ -377,27 +715,24 @@ export function drawBattle(ctx, G) {
   });
 
   // counter
-  const counter = ctx.createLinearGradient(0, 486, 0, 548);
+  const counter = ctx.createLinearGradient(0, 494, 0, 528);
   counter.addColorStop(0, '#8a5a34');
   counter.addColorStop(0.14, '#6e4525');
   counter.addColorStop(1, '#452a16');
   ctx.fillStyle = counter;
-  ctx.fillRect(150, 486, 980, 62);
+  ctx.fillRect(150, 494, 980, 34);
   ctx.fillStyle = 'rgba(255,210,150,0.35)';
-  ctx.fillRect(150, 486, 980, 4);
+  ctx.fillRect(150, 494, 980, 4);
   ctx.strokeStyle = 'rgba(40,22,10,0.5)'; ctx.lineWidth = 2;
   for (let x = 210; x < 1130; x += 82) {
-    ctx.beginPath(); ctx.moveTo(x, 492); ctx.lineTo(x, 544); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x, 500); ctx.lineTo(x, 524); ctx.stroke();
   }
-  // menu board on the counter front
-  panel(ctx, 505, 514, 270, 30, 'rgba(255,248,234,0.95)', 'rgba(140,90,40,0.7)');
-  text(ctx, `MENU = YOUR DECK · ${run.deck.length} cards tonight`, 640, 530, 12, '#6a3a14');
 
   // pots
   battle.pots.forEach((pot, i) => {
     const r = potRect(i);
     const lane = LANES[i];
-    const targetable = legal && legal.pots.includes(i);
+    const targetable = !shot && legal && legal.pots.includes(i);
     if (targetable) {
       const pulse = 0.6 + 0.4 * Math.sin(t * 6);
       ctx.strokeStyle = `rgba(255,217,61,${pulse})`;
@@ -407,12 +742,6 @@ export function drawBattle(ctx, G) {
         r.cx, r.y - 52, 13.5, '#ffd93d');
     }
     drawPot(ctx, lane.id, r.x + 18, r.y + 6, r.w - 36, t, pot.heat, pot.closed);
-    // lane label plate
-    ctx.fillStyle = lane.dark;
-    rr(ctx, r.cx - 74, r.y + 84, 148, 26, 13); ctx.fill();
-    ctx.strokeStyle = lane.color; ctx.lineWidth = 1.8;
-    rr(ctx, r.cx - 74, r.y + 84, 148, 26, 13); ctx.stroke();
-    text(ctx, `${lane.name} ${lane.cn}`, r.cx, r.y + 98, 14, '#fff3df');
     // contents
     pot.items.forEach((inst, k) => {
       const ix = r.cx + (k === 0 ? -34 : 34) * (pot.items.length === 1 ? 0 : 1);
@@ -423,41 +752,57 @@ export function drawBattle(ctx, G) {
       drawIcon(ctx, cardDef(inst).icon, ix, r.y - 16, 17);
       if (inst.ferment > 0) text(ctx, `+${inst.ferment}`, ix + 19, r.y - 32, 12, '#2e8a4d');
     });
-    if (pot.items.length === 1 && !pot.closed) {
-      text(ctx, 'add 1 more to FUSE', r.cx, r.y - 48, 12, 'rgba(255,240,210,0.92)', 'center', 700);
+    if (pot.items.length === 1 && !pot.closed && !shot) {
+      ctx.fillStyle = 'rgba(18,13,38,0.82)';
+      rr(ctx, r.cx - 62, r.y - 60, 124, 22, 11); ctx.fill();
+      text(ctx, 'add 1 more to FUSE', r.cx, r.y - 49, 12, 'rgba(255,240,210,0.95)', 'center', 700);
     }
     if (pot.heat > 0 || pot.bonus > 0 || pot.tags.length) {
       const bits = [];
       if (pot.heat) bits.push(`heat +${pot.heat}`);
       if (pot.bonus) bits.push(`season +${pot.bonus}`);
       if (pot.tags.length) bits.push(pot.tags.map((tg) => TAGS[tg].label).join(' '));
-      text(ctx, bits.join(' · '), r.cx, r.y + 74, 11.5, '#ffd9a8', 'center', 700);
+      const bitsLabel = bits.join(' · ');
+      ctx.font = `800 11.5px ${FONT}`;
+      const bitsW = ctx.measureText(bitsLabel).width + 20;
+      ctx.fillStyle = 'rgba(16,11,34,0.94)';
+      rr(ctx, r.cx - bitsW / 2, r.y + 30, bitsW, 20, 10); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,205,140,0.55)'; ctx.lineWidth = 1.3;
+      rr(ctx, r.cx - bitsW / 2, r.y + 30, bitsW, 20, 10); ctx.stroke();
+      text(ctx, bitsLabel, r.cx, r.y + 40.5, 11.5, '#ffe2b8', 'center', 800);
     }
-    // fusion preview banner
+    // fusion preview: secondary to the craving banner, parked beside the
+    // customer so no text is covered; leader line ties it to its pot.
     const preview = fusionPreview(run, battle, i);
-    if (preview) {
-      const bw = 292;
-      const bx = Math.max(12, Math.min(W - bw - 12, r.cx - bw / 2));
-      const by = r.y - 94;
-      const pulse = 0.75 + 0.25 * Math.sin(t * 5);
-      ctx.fillStyle = `rgba(90,44,8,${0.94 * pulse + 0.06})`;
-      rr(ctx, bx, by, bw, 52, 13); ctx.fill();
-      ctx.strokeStyle = '#ffb347'; ctx.lineWidth = 2.6;
-      rr(ctx, bx, by, bw, 52, 13); ctx.stroke();
-      text(ctx, `FUSION → ${preview.name}`, bx + bw / 2, by + 16, 14.5, '#ffe9bf');
-      text(ctx, `new dish card · SERVE ${preview.serve} · ${preview.tags.map((tg) => TAGS[tg].label).join(' ')}`,
-        bx + bw / 2, by + 36, 11, '#ffd9a8', 'center', 700);
-      text(ctx, 'click pot to COOK (1 Flame)', bx + bw / 2, by + 63, 11.5, '#ffd93d', 'center', 700);
+    if (preview && !shot) {
+      const bw = 252, bh = 84;
+      const bx = i === 2 ? 776 : 12;
+      const by = 282;
+      const raw = pot.items.reduce((a, c) => a + serveValue(c), 0);
+      ctx.strokeStyle = 'rgba(255,205,110,0.65)'; ctx.lineWidth = 2; ctx.setLineDash([6, 6]);
+      ctx.beginPath();
+      ctx.moveTo(bx + (i === 2 ? 0 : bw), by + bh - 12);
+      ctx.quadraticCurveTo(r.cx, by + bh + 26, r.cx, r.y - 34);
+      ctx.stroke(); ctx.setLineDash([]);
+      panel(ctx, bx, by, bw, bh, 'rgba(38,26,18,0.78)', 'rgba(255,205,110,0.32)');
+      text(ctx, `FUSION READY`, bx + 14, by + 17, 11, '#c9a86a', 'left', 900);
+      text(ctx, preview.name, bx + 14, by + 38, 15, '#fff3cf', 'left');
+      text(ctx, `SERVE ${preview.serve}`, bx + bw - 12, by + 38, 19, '#ffd93d', 'right');
+      text(ctx, `${raw} -> ${preview.serve} (+${preview.serve - raw} free) · ${preview.tags.map((tg) => TAGS[tg].label).join(' ')}`,
+        bx + 14, by + 59, 11, '#e8dcc4', 'left', 800);
+      text(ctx, 'Click pot to COOK · 1 Flame · joins deck', bx + 14, by + 76, 11, '#ffd9a8', 'left', 800);
     }
     if (pot.closed) {
       text(ctx, '🌧 RAIN — LANE CLOSED', r.cx, r.y + 30, 15, '#bfe3ff');
     }
   });
 
-  // energy lanterns (left) + deck/discard piles
-  panel(ctx, 18, 470, 122, 150, 'rgba(18,14,40,0.85)');
+  // energy lanterns (left) + deck/discard piles; shot mode folds flame
+  // into the ledger so the left edge stays quiet.
+  if (!shot) {
+  panel(ctx, 18, 470, 122, 150, 'rgba(18,14,40,0.55)', 'rgba(255,190,120,0.16)');
   text(ctx, 'ENERGY', 79, 488, 11, 'rgba(230,225,255,0.85)');
-  text(ctx, '炉火 FLAME', 79, 505, 11.5, '#ffb347');
+  text(ctx, 'FLAME', 79, 505, 12, '#ffb347');
   for (let i = 0; i < Math.max(battle.maxFlame + (battle.powers.burner ? 1 : 0), battle.flame); i++) {
     const lx = 44 + (i % 3) * 36;
     const ly = 538 + Math.floor(i / 3) * 44;
@@ -468,13 +813,14 @@ export function drawBattle(ctx, G) {
     }
   }
   text(ctx, `${battle.flame} flame`, 79, 606, 13, '#ffe9bf');
+  }
 
-  // end turn
-  drawButton(ctx, END_TURN_RECT, 'END TURN', {
-    hover: G.hover === 'endTurn', primary: true, size: 19,
+  // end turn (deleted in shot frame: customers/banner/hand/ledger only)
+  if (!shot) drawButton(ctx, END_TURN_RECT, 'END TURN', {
+    hover: G.hover === 'endTurn', quiet: true, size: 19,
     sub: 'kept cards ferment',
   });
-  text(ctx, 'Space', END_TURN_RECT.x + END_TURN_RECT.w / 2, END_TURN_RECT.y + END_TURN_RECT.h + 16, 11,
+  if (!shot) text(ctx, 'Space', END_TURN_RECT.x + END_TURN_RECT.w / 2, END_TURN_RECT.y + END_TURN_RECT.h + 16, 11,
     'rgba(240,235,255,0.7)', 'center', 600);
 
   // hand
@@ -482,28 +828,54 @@ export function drawBattle(ctx, G) {
   battle.hand.forEach((inst, i) => {
     const r = rects[i];
     const affordable = battle.flame >= cardCost(inst);
-    const lift = G.sel === i ? 30 : (G.hoverCard === i ? 16 : 0);
+    const lift = G.sel === i ? 8 : (G.hoverCard === i ? 5 : 0);
     drawCard(ctx, inst, r.x, r.y, r.w, r.h, {
       rot: r.rot, lift, t, selected: G.sel === i, dim: !affordable,
     });
-    // number key hint
+    // number key hint (off in shot frame)
+    if (shot) return;
     ctx.fillStyle = 'rgba(20,14,40,0.85)';
-    circle(ctx, r.x + r.w / 2, r.y + r.h + 2 - lift, 10); ctx.fill();
-    text(ctx, String(i + 1), r.x + r.w / 2, r.y + r.h + 3 - lift, 11, '#ffe9bf');
+    circle(ctx, r.x + r.w / 2, r.y - 6 - lift, 10); ctx.fill();
+    text(ctx, String(i + 1), r.x + r.w / 2, r.y - 5 - lift, 11, '#ffe9bf');
   });
   if (!battle.hand.length) {
     text(ctx, 'Hand empty — end the turn to draw.', 640, 620, 16, 'rgba(255,240,220,0.9)');
   }
+  // lane plates last: never covered by a lifted card
+  battle.pots.forEach((pot, i) => {
+    const r = potRect(i), lane = LANES[i];
+    ctx.fillStyle = lane.dark;
+    rr(ctx, r.cx - 74, r.y + 57, 148, 20, 10); ctx.fill();
+    ctx.strokeStyle = lane.color; ctx.lineWidth = 1.8;
+    rr(ctx, r.cx - 74, r.y + 57, 148, 20, 10); ctx.stroke();
+    text(ctx, lane.name, r.cx, r.y + 67.5, 13.5, '#fff3df');
+  });
 
-  // powers in play
-  const powerIds = Object.keys(battle.powers);
-  if (powerIds.length) {
-    panel(ctx, 1052, 330, 208, 34 + powerIds.length * 22, 'rgba(18,14,40,0.82)');
-    text(ctx, 'EQUIPMENT IN PLAY', 1156, 348, 11, 'rgba(230,225,255,0.8)');
-    powerIds.forEach((id, i) => {
-      drawIcon(ctx, CARDS[id].icon, 1074, 370 + i * 22, 10);
-      text(ctx, CARDS[id].name, 1092, 370 + i * 22, 11.5, '#e9e2ff', 'left', 600);
+  // turn ledger: the whole decision on one panel
+  {
+    const led = turnLedger(run, battle);
+    const ly = battle.isBoss ? 296 : (shot ? 128 : 238);
+    panel(ctx, 1096, ly, 170, 188, 'rgba(16,12,38,0.78)', 'rgba(255,205,110,0.28)');
+    text(ctx, 'TURN TOTAL', 1181, ly + 21, 12.5, '#ffd93d');
+    const rows = [
+      ['Hand', led.handTotal, '#ffffff'],
+      ['Need', led.need, MUTED_RED_SOFT],
+      ['Pays', `${led.pays}g`, '#ffd93d'],
+      ['Flame', battle.flame, '#ffb347'],
+    ];
+    rows.forEach(([k, v, c], i) => {
+      text(ctx, k, 1114, ly + 52 + i * 27, 13, 'rgba(240,235,255,0.88)', 'left', 700);
+      text(ctx, String(v), 1250, ly + 52 + i * 27, 24, c, 'right');
     });
+    ctx.strokeStyle = 'rgba(255,220,170,0.35)'; ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.moveTo(1114, ly + 152); ctx.lineTo(1250, ly + 152); ctx.stroke();
+    text(ctx, led.short ? `SHORT ${led.short} — FUSE!` : 'COVERS THE NEED',
+      1181, ly + 169, 15.5, led.short ? MUTED_RED_SOFT : '#5ee08a');
+    const powerIds = Object.keys(battle.powers);
+    if (powerIds.length) {
+      text(ctx, powerIds.map((id) => CARDS[id].name).join(' · '), 1181, ly + 202, 10.5,
+        'rgba(230,225,255,0.85)', 'center', 700);
+    }
   }
 
   drawTopBar(ctx, G);
@@ -520,30 +892,81 @@ export function mapNodePos(run, node) {
   const tiers = run.map.length;
   const x = 120 + (node.tier / (tiers - 1)) * (W - 240);
   const count = run.map[node.tier].length;
-  const ys = count === 1 ? [372] : count === 2 ? [282, 462] : [222, 372, 522];
+  const ys = count === 1 ? [388] : count === 2 ? [292, 478] : [240, 388, 528];
   return { x, y: ys[node.idx] || 372 };
+}
+const NODE_FLAVOR = {
+  stall: ['Lantern Row', 'Skewer Alley', 'Soup Corner', 'Dumpling Stand', 'Grill Smoke', 'Sweet Lane'],
+  challenge: ['Critic\'s Table', 'Spice Trial', 'Queue Rush'],
+  market: ['Stock-Up Market', 'Wholesale Row'],
+  shelter: ['Rain Shelter', 'Tea Awning'],
+  regular: ['Old Chen', 'Auntie Mei'],
+  open: ['Open the Stall'], boss: ['Dawn Inspection'],
+};
+export function nodeLabel(node) {
+  const flavor = nodeFlavor(node);
+  return node.type === 'boss' || node.type === 'open' ? flavor : `${flavor} ${node.tier + 1}`;
 }
 const NODE_COLORS = {
   open: '#ffb347', stall: '#57c785', challenge: '#ff5252', market: '#ffd93d',
   shelter: '#4aa8ff', regular: '#c77dff', boss: '#ff5a8a',
 };
+// Each stall flavour gets its own glyph and hue, so the route reads as
+// distinct rooms at a glance instead of a row of identical bowls.
+const FLAVOR_STYLE = {
+  'Lantern Row': ['lantern', '#ffb347'], 'Skewer Alley': ['skewer', '#e07a4e'],
+  'Soup Corner': ['soup', '#4ec9a8'], 'Dumpling Stand': ['dumpling', '#f2d38a'],
+  'Grill Smoke': ['charcoal', '#9a8fb8'], 'Sweet Lane': ['mango', '#ff8fb3'],
+  "Critic's Table": ['platter', '#ff5252'], 'Spice Trial': ['chili', '#e03a2a'],
+  'Queue Rush': ['rope', '#ff7a5e'], 'Stock-Up Market': ['scale', '#ffd93d'],
+  'Wholesale Row': ['jar', '#e8b13c'], 'Rain Shelter': ['tarp', '#4aa8ff'],
+  'Tea Awning': ['thermos', '#57b8d7'], 'Old Chen': ['sticks', '#c77dff'],
+  'Auntie Mei': ['menu', '#b388ff'], 'Open the Stall': ['neon', '#ffb347'],
+  'Dawn Inspection': ['lamps', '#ff5a8a'],
+};
+export function nodeFlavor(node) {
+  const names = NODE_FLAVOR[node.type] || [NODE_TYPES[node.type].name];
+  return names[(node.tier * 3 + node.idx * 2) % names.length];
+}
+export function nodeIcon(node) {
+  return (FLAVOR_STYLE[nodeFlavor(node)] || [NODE_TYPES[node.type].icon])[0];
+}
+export function nodeColor(node) {
+  return (FLAVOR_STYLE[nodeFlavor(node)] || [null, NODE_COLORS[node.type]])[1];
+}
+
+// The one thick gold road: the richest next stop (relic > market > boss >
+// regular > rest > stall). Other pickable roads stay thin and pale, so the
+// route has a single obvious direction at thumbnail size.
+export function primaryNextNode(run) {
+  const next = run.map[run.tier + 1] || [];
+  const rank = { challenge: 6, market: 5, boss: 4, regular: 3, shelter: 2, stall: 1, open: 0 };
+  return next.reduce((a, n) => (!a || (rank[n.type] || 0) > (rank[a.type] || 0) ? n : a), null);
+}
 
 export function drawMap(ctx, G) {
   const { run, t } = G;
-  drawBackground(ctx, W, H, t, { dim: 0.34 });
-  text(ctx, 'ONE NIGHT ROUTE', 640, 84, 30, '#ffe9bf');
-  text(ctx, 'Pick the next room — every road ends at the Dawn Inspection. Your menu-deck, gold and relics carry over.',
-    640, 112, 14, 'rgba(240,235,255,0.9)', 'center', 600);
+  drawBackground(ctx, W, H, t, { dim: 0.38, calm: true });
+  panel(ctx, 286, 58, 708, 86, 'rgba(16,12,38,0.88)', 'rgba(255,190,120,0.35)');
+  text(ctx, 'ONE NIGHT ROUTE', 640, 82, 29, '#ffe9bf');
+  text(ctx, QUANTITY_LABEL, 640, 108, 17, '#ffd93d');
+  text(ctx, 'Gold road = recommended next stop. Pick a glowing room — every road ends at the Dawn Inspection.',
+    640, 130, 13, 'rgba(240,235,255,0.92)', 'center', 600);
 
-  // edges
+  // edges (gold = the exact road already travelled)
+  const visitedSet = new Set(run.visited || []);
   for (let tier = 0; tier < run.map.length - 1; tier++) {
     for (const a of run.map[tier]) {
       for (const b of run.map[tier + 1]) {
         const pa = mapNodePos(run, a), pb = mapNodePos(run, b);
-        const travelled = tier < run.tier;
-        ctx.strokeStyle = travelled ? 'rgba(255,205,120,0.75)' : 'rgba(220,210,255,0.28)';
-        ctx.lineWidth = travelled ? 3 : 2;
-        ctx.setLineDash(travelled ? [] : [6, 7]);
+        const travelled = visitedSet.has(`${a.tier}:${a.idx}`) && visitedSet.has(`${b.tier}:${b.idx}`);
+        const current = (run.visited || [])[run.visited.length - 1];
+        const pickable = `${a.tier}:${a.idx}` === current && b.tier === run.tier + 1;
+        const primary = pickable && primaryNextNode(run) === b;
+        ctx.strokeStyle = primary ? '#ffd93d' : pickable ? 'rgba(255,217,61,0.45)'
+          : travelled ? 'rgba(255,217,61,0.55)' : 'rgba(220,210,255,0.18)';
+        ctx.lineWidth = primary ? 7.5 : pickable ? 3 : travelled ? 3.5 : 1.8;
+        ctx.setLineDash(primary || travelled ? [] : [6, 7]);
         ctx.beginPath();
         ctx.moveTo(pa.x, pa.y);
         ctx.quadraticCurveTo((pa.x + pb.x) / 2, (pa.y + pb.y) / 2 + 26, pb.x, pb.y);
@@ -559,36 +982,65 @@ export function drawMap(ctx, G) {
       const def = NODE_TYPES[node.type];
       const isNext = tier === run.tier + 1;
       const isDone = tier <= run.tier;
-      const r = node.type === 'boss' ? 46 : 36;
+      const r = node.type === 'boss' ? 56 : 44;
+      const isPrimary = isNext && primaryNextNode(run) === node;
       if (isNext) {
-        const pulse = 0.55 + 0.45 * Math.sin(t * 4.4);
+        const pulse = isPrimary ? 0.7 + 0.3 * Math.sin(t * 4.4) : 0.32;
         ctx.strokeStyle = `rgba(255,217,61,${pulse})`;
-        ctx.lineWidth = 4;
-        circle(ctx, p.x, p.y, r + 9 + Math.sin(t * 4.4) * 2.4); ctx.stroke();
-        drawLantern(ctx, p.x, p.y - r - 26, 11, '#ffb347', t, node.idx * 2 + tier);
+        ctx.lineWidth = isPrimary ? 4.5 : 2.4;
+        circle(ctx, p.x, p.y, r + 9 + (isPrimary ? Math.sin(t * 4.4) * 2.4 : 0)); ctx.stroke();
+        if (isPrimary) drawLantern(ctx, p.x, p.y - r - 26, 12, '#ffb347', t, node.idx * 2 + tier);
       }
       const grad = ctx.createRadialGradient(p.x - 10, p.y - 12, 4, p.x, p.y, r + 6);
-      grad.addColorStop(0, isDone ? '#5a5470' : shade(NODE_COLORS[node.type], 40));
-      grad.addColorStop(1, isDone ? '#35304a' : NODE_COLORS[node.type]);
+      grad.addColorStop(0, isDone ? '#5a5470' : shade(nodeColor(node), 40));
+      grad.addColorStop(1, isDone ? '#35304a' : nodeColor(node));
       ctx.fillStyle = grad;
-      circle(ctx, p.x, p.y, r); ctx.fill();
+      nodeShapePath(ctx, nodeShape(node), p.x, p.y, r); ctx.fill();
       ctx.strokeStyle = isNext ? '#ffd93d' : 'rgba(255,240,220,0.65)';
       ctx.lineWidth = isNext ? 3.4 : 2;
-      circle(ctx, p.x, p.y, r); ctx.stroke();
+      nodeShapePath(ctx, nodeShape(node), p.x, p.y, r); ctx.stroke();
+      // silhouette tag: room type readable before the label is
+      // fewer labels: type tag only where it changes the decision
+      const shapeTag = { challenge: 'CHALLENGE', boss: 'BOSS' }[node.type];
+      if (shapeTag) {
+        ctx.font = `900 8.5px ${FONT}`;
+        const tw = ctx.measureText(shapeTag).width + 12;
+        ctx.fillStyle = 'rgba(14,10,32,0.92)';
+        rr(ctx, p.x - tw / 2, p.y - r - 17, tw, 15, 7.5); ctx.fill();
+        text(ctx, shapeTag, p.x, p.y - r - 9, 8.5, nodeColor(node));
+      }
       ctx.globalAlpha = isDone ? 0.55 : 1;
-      drawIcon(ctx, def.icon, p.x, p.y, r * 0.52);
+      drawIcon(ctx, nodeIcon(node), p.x, p.y, r * 0.64);
       ctx.globalAlpha = 1;
       if (isDone) text(ctx, '✓', p.x + r - 4, p.y - r + 6, 20, '#57c785');
-      text(ctx, def.name, p.x, p.y + r + 16, 13.5, isNext ? '#ffd93d' : '#f2e9ff');
-      text(ctx, def.cn, p.x, p.y + r + 33, 11.5, 'rgba(240,235,255,0.75)', 'center', 600);
+      if (`${tier}:${node.idx}` === (run.visited || [])[run.visited.length - 1]) {
+        ctx.fillStyle = '#ffd93d';
+        rr(ctx, p.x - 52, p.y - r - 34, 104, 22, 11); ctx.fill();
+        text(ctx, 'YOU ARE HERE', p.x, p.y - r - 23, 11, '#4a2c05');
+      }
+      const future = tier > run.tier + 1;
+      ctx.globalAlpha = future ? 0.62 : 1;
+      text(ctx, nodeLabel(node), p.x, p.y + r + 15, 14, isPrimary ? '#ffd93d' : '#f2e9ff');
+      // reward pill only for the rooms you can pick next (and the boss)
+      const reward = (isNext || node.type === 'boss') ? nodeRewardLabel(node, run) : '';
+      ctx.font = `800 10.5px ${FONT}`;
+      const rw = reward ? ctx.measureText(reward).width + 18 : 0;
+      if (reward) {
+        ctx.fillStyle = isNext ? 'rgba(70,45,8,0.95)' : 'rgba(18,14,40,0.88)';
+        rr(ctx, p.x - rw / 2, p.y + r + 24, rw, 20, 10); ctx.fill();
+        ctx.strokeStyle = isNext ? '#ffd93d' : 'rgba(255,220,170,0.35)'; ctx.lineWidth = 1.2;
+        rr(ctx, p.x - rw / 2, p.y + r + 24, rw, 20, 10); ctx.stroke();
+        text(ctx, reward, p.x, p.y + r + 34, 10.5, isPrimary ? '#ffe9bf' : 'rgba(240,235,255,0.9)');
+      }
+      ctx.globalAlpha = 1;
     });
   });
 
   // bottom strip: relics + deck summary
   panel(ctx, 90, 616, 1100, 78, 'rgba(16,12,38,0.88)');
   text(ctx, 'RELICS', 116, 638, 11, 'rgba(230,225,255,0.8)', 'left');
-  drawRelics(ctx, run, 112, 646, 560);
-  text(ctx, `Menu-deck: ${run.deck.length} cards · fused dishes stay in your deck all night`,
+  drawRelics(ctx, run, 112, 646, 640, true);
+  text(ctx, `Your deck: ${run.deck.length} cards (pool 42) · fused dishes stay in your deck all night`,
     1168, 640, 13, '#e9e2ff', 'right', 600);
   text(ctx, 'Click a glowing room to go there. D = view deck · P = pause · M = mute',
     1168, 666, 12, 'rgba(240,235,255,0.7)', 'right', 600);
@@ -598,30 +1050,54 @@ export function drawMap(ctx, G) {
 // ---------------------------------------------------------------- choices
 export function drawChoiceCards(ctx, G, title, subtitle, cards, footer) {
   const { t } = G;
-  drawBackground(ctx, W, H, t, { dim: 0.42 });
-  drawNeonSign(ctx, 640, 92, t);
-  text(ctx, title, 640, 168, 30, '#ffe9bf');
-  if (subtitle) wrapText(ctx, subtitle, 640, 200, 900, 19, 14.5, 'rgba(240,235,255,0.92)', 'center', 600);
+  drawBackground(ctx, W, H, t, { dim: 0.42, calm: true });
+  // One title line, the quantity proof under it, one instruction line.
+  // (No neon sign here: three stacked titles wasted the card height.)
+  text(ctx, title, 640, 78, 31, '#ffe9bf');
+  text(ctx, QUANTITY_LABEL, 640, 104, 17, '#ffd93d');
+  if (subtitle) text(ctx, subtitle, 640, 128, 13.5, 'rgba(240,235,255,0.92)', 'center', 600);
   const n = cards.length;
-  const w = 196, h = 272;
-  const gap = n <= 3 ? 240 : 228;
+  const w = 224, h = 310;
+  const gap = n <= 3 ? 252 : 240;
   const x0 = (W - (gap * (n - 1) + w)) / 2;
+  const top = 182;
+  // In the shop the signature dish is the one bright focal; the rest sit
+  // a shade darker so the eye lands on the gold card first.
+  const isShop = cards.some((c) => c.price != null);
   cards.forEach((entry, i) => {
     const x = x0 + i * gap;
-    const y = 238 + (G.hoverCard === i ? -12 : 0);
+    const y = top + (G.hoverCard === i ? -10 : 0);
     if (entry.sold) ctx.globalAlpha = 0.4;
-    drawCard(ctx, entry.inst, x, y, w, h, { t, selected: G.hoverCard === i && !entry.sold });
+    drawCard(ctx, entry.inst, x, y, w, h, {
+      t, selected: G.hoverCard === i && !entry.sold,
+      muted: isShop && cardDef(entry.inst).kind !== 'signature' && G.hoverCard !== i,
+    });
     ctx.globalAlpha = 1;
+    // synergy tag: why this card fits the deck you already built
+    {
+      const syn = synergyLabel(G.run, entry.inst);
+      ctx.font = `900 11px ${FONT}`;
+      const sw = ctx.measureText(syn).width + 22;
+      ctx.fillStyle = 'rgba(16,42,34,0.96)';
+      rr(ctx, x + w / 2 - sw / 2, y - 31, sw, 23, 11); ctx.fill();
+      ctx.strokeStyle = '#5ee08a'; ctx.lineWidth = 1.6;
+      rr(ctx, x + w / 2 - sw / 2, y - 31, sw, 23, 11); ctx.stroke();
+      text(ctx, syn, x + w / 2, y - 19, 11, '#b8ffd2');
+    }
     if (entry.price != null) {
       const afford = G.run.gold >= entry.price && !entry.sold;
-      panel(ctx, x + w / 2 - 62, y + h + 12, 124, 34,
+      panel(ctx, x + w / 2 - 84, y + h + 10, 168, 48,
         afford ? 'rgba(60,40,8,0.94)' : 'rgba(40,36,52,0.94)',
         afford ? 'rgba(255,205,110,0.85)' : 'rgba(255,255,255,0.25)');
-      text(ctx, entry.sold ? 'SOLD' : `🪙 ${entry.price} gold`, x + w / 2, y + h + 30, 15,
+      text(ctx, entry.sold ? 'SOLD' : `\u{1FA99} ${entry.price} gold`, x + w / 2, y + h + 25, 15,
         afford ? '#ffd93d' : '#9a94ac');
+      text(ctx, entry.sold ? 'already in your deck'
+        : afford ? `after buying: ${G.run.gold - entry.price} gold left`
+        : `need ${entry.price - G.run.gold} more gold`,
+        x + w / 2, y + h + 44, 11.5, afford ? '#ffe9bf' : '#c47a68', 'center', 800);
     }
   });
   if (footer) text(ctx, footer, 640, 640, 13.5, 'rgba(240,235,255,0.85)', 'center', 600);
   drawTopBar(ctx, G);
-  return cards.map((_, i) => ({ x: x0 + i * gap, y: 226, w, h: h + 60 }));
+  return cards.map((_, i) => ({ x: x0 + i * gap, y: top, w, h: h + 60 }));
 }

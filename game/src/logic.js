@@ -42,7 +42,7 @@ export function makeCard(id, extra = {}) {
 export function cardDef(inst) {
   if (inst.id === '__dish') {
     return {
-      name: inst.dishName, cn: inst.dishCn || '招牌菜', kind: 'signature', rarity: 'dish',
+      name: inst.dishName, kind: 'signature', rarity: 'dish',
       cost: 1, serve: inst.dishServe, tags: inst.dishTags || [], icon: 'platter',
       text: `Serve ${inst.dishServe}. Fused at your stall; shuffled back in.`,
     };
@@ -113,6 +113,12 @@ export function runRng(run) {
 export function commitRng(run, rng) { run.rngState = rng.s; }
 
 export function hasRelic(run, id) { return run.relics.includes(id); }
+
+// Stall level grows with customers served + relics: the awning, sign and
+// lantern string visibly upgrade as the night goes on (1..5).
+export function stallLevel(run) {
+  return Math.min(5, 1 + Math.floor((run.stats?.served || 0) / 6) + Math.floor(run.relics.length / 3));
+}
 export function gainRelic(run, rng) {
   const left = RELIC_IDS.filter((id) => !run.relics.includes(id));
   if (!left.length) return null;
@@ -134,7 +140,7 @@ export function makeCustomer(rng, type, depth, run, eventId) {
   if (eventId === 'heatwave' && rng.chance(0.6)) craving = rng.pick(['sweet', 'fresh']);
   const scale = 1 + depth * 0.12 + (run ? run.heat * 0.14 : 0);
   return {
-    uid: nextUid++, type, name: base.name, cn: base.cn,
+    uid: nextUid++, type, name: base.name,
     craving,
     appetite: Math.round(base.appetite * scale),
     filled: 0,
@@ -187,7 +193,7 @@ export function startBattle(run, node) {
     hand: [], drawPile: rng.shuffle(run.deck.map((c) => ({ ...c, ferment: 0 }))),
     discard: [], exhaust: [],
     flame: 3, maxFlame: 3,
-    powers: {}, servedThisTurn: 0,
+    powers: {}, servedThisTurn: 0, combo: 0, comboBest: 0, combosLit: 0,
     bossPhase: isBoss ? 0 : -1,
     log: [], result: null, goldEarned: 0,
   };
@@ -209,7 +215,7 @@ export function startBattle(run, node) {
 export function bossCustomer(rng, phase, run) {
   const p = BOSS_PHASES[phase];
   const c = {
-    uid: nextUid++, type: 'boss', name: 'Dawn Inspector', cn: '检查员',
+    uid: nextUid++, type: 'boss', name: 'Dawn Inspector',
     craving: p.craving, appetite: p.appetite + phase * 3 + (run ? run.heat * 6 : 0), filled: 0,
     patience: 9, maxPatience: 9, pay: 0,
     critic: !!p.critic, influencer: false, matched: false, mood: 'stern',
@@ -244,6 +250,7 @@ export function drawUpTo(run, battle, rng, size) {
 export function fermentHand(run, battle, extra = 0) {
   const gain = 1 + extra
     + (battle.powers.icebox ? 1 : 0)
+    + (battle.powers.ferment_crock ? 1 : 0)
     + (hasRelic(run, 'clay_jar') ? 1 : 0);
   let grown = 0;
   for (const inst of battle.hand) {
@@ -271,10 +278,11 @@ export function fusionPreview(run, battle, potIdx) {
     + 4 + (recipe ? recipe.bonus : 0) + (laneFit === 2 ? 2 : 0)
     + pot.heat + pot.bonus
     + (battle.powers.bigwok ? 3 : 0)
+    + (recipe && hasRelic(run, 'golden_wok') ? 4 : 0)
     + (hasRelic(run, 'brass_ladle') ? 2 : 0);
   const tags = [...new Set([...(da.tags || []), ...(db.tags || []), ...pot.tags, lane.tag, 'fancy'])];
   const name = recipe ? recipe.name : `${da.name.split(' ').pop()} & ${db.name.split(' ').pop()} ${lane.name === 'DESSERT' ? 'Sundae' : lane.name === 'GRILL' ? 'Skewer Plate' : 'Wok Toss'}`;
-  return { name, cn: recipe ? recipe.cn : '融合菜', serve, tags, recipe: !!recipe, laneFit };
+  return { name, serve, tags, recipe: !!recipe, laneFit };
 }
 
 export function cookPot(run, battle, potIdx, free = false) {
@@ -284,7 +292,7 @@ export function cookPot(run, battle, potIdx, free = false) {
   if (!free && battle.flame < 1) return { ok: false, why: 'Cooking costs 1 Flame.' };
   if (!free) battle.flame -= 1;
   const dish = makeCard('__dish', {
-    dishName: preview.name, dishCn: preview.cn,
+    dishName: preview.name, 
     dishServe: preview.serve, dishTags: preview.tags,
   });
   pot.items = []; pot.heat = 0; pot.bonus = 0; pot.tags = [];
@@ -302,7 +310,7 @@ export function cookPot(run, battle, potIdx, free = false) {
 }
 
 // ---------------------------------------------------------------- serving
-export function serveTo(run, battle, custIdx, value, tags, sourceKind) {
+export function serveTo(run, battle, custIdx, value, tags, sourceKind, cardId = null) {
   const cust = battle.customers[custIdx];
   if (!cust) return { ok: false, why: 'No customer there.' };
   const events = [];
@@ -313,9 +321,28 @@ export function serveTo(run, battle, custIdx, value, tags, sourceKind) {
     return { ok: true, dealt: 0, refused: true, events: [{ kind: 'refused', cust: custIdx }] };
   }
   const matched = tags.includes(cust.craving);
+  if (cardId === 'combo_feast') dealt += Math.min(12, (battle.combo || 0) * 4);
+  if (battle.isBoss && isDish && hasRelic(run, 'dawn_stamp')) dealt += 4;
   if (matched) {
     dealt += Math.ceil(value * 0.5);
     cust.matched = true;
+    // Lantern Combo: every craving match lights one of the three lanterns.
+    battle.combo = (battle.combo || 0) + 1;
+    battle.comboBest = Math.max(battle.comboBest || 0, battle.combo);
+    events.push({ kind: 'combo', combo: battle.combo, cust: custIdx });
+    if (battle.combo % 3 === 0) {
+      battle.combosLit = (battle.combosLit || 0) + 1;
+      battle.flame += 1;
+      const rng = runRng(run);
+      drawCards(run, battle, rng, 1);
+      commitRng(run, rng);
+      let gold = 0;
+      if (hasRelic(run, 'combo_bell')) { gold = 12; run.gold += gold; battle.goldEarned += gold; }
+      log(battle, `COMBO x${battle.combo}: all three lanterns blaze! +1 Flame, draw 1${gold ? `, +${gold} gold` : ''}.`);
+      events.push({ kind: 'comboBurst', combo: battle.combo, gold });
+    }
+  } else if (!battle.powers.ferment_crock) {
+    battle.combo = 0;
   }
   if (tags.includes('spicy') && hasRelic(run, 'chili_string')) dealt += 3;
   if (tags.includes('sweet') && hasRelic(run, 'sugar_jar')) dealt += 3;
@@ -433,7 +460,7 @@ export function playCard(run, battle, handIdx, target) {
     if (!legal.customers.includes(target.idx)) return { ok: false, why: 'That customer cannot take this.' };
     spend();
     const source = inst.id === '__dish' ? 'fused' : def.kind;
-    const res = serveTo(run, battle, target.idx, serveValue(inst), def.tags || [], source);
+    const res = serveTo(run, battle, target.idx, serveValue(inst), def.tags || [], source, inst.id);
     battle.discard.push(inst);
     events.push(...(res.events || []));
     commitRng(run, rng);
@@ -452,7 +479,7 @@ export function playCard(run, battle, handIdx, target) {
       const preview = fusionPreview(run, battle, target.idx);
       if (preview) log(battle, `Fusion ready: ${preview.name} (serve ${preview.serve}). Click the pot to cook for 1 Flame.`);
     } else if (def.kind === 'seasoning') {
-      const bonus = { chilioil: 3, glaze: 3, fivespice: 4, pickled: 2, soy: 2, mint: 2 }[inst.id] + (inst.up ? 2 : 0);
+      const bonus = { chilioil: 3, glaze: 3, fivespice: 4, pickled: 2, soy: 2, mint: 2, chilcrisp: 5 }[inst.id] + (inst.up ? 2 : 0);
       pot.bonus += bonus;
       for (const t of def.tags || []) if (!pot.tags.includes(t)) pot.tags.push(t);
       if (inst.id === 'pickled') fermentHand(run, battle, 0);
@@ -533,6 +560,7 @@ export function endTurn(run, battle) {
     if (c.patience <= 0 && !battle.isBoss) {
       battle.customers.splice(i, 1);
       battle.lost++;
+      if (!battle.powers.ferment_crock) battle.combo = 0;
       run.rep -= 2;
       run.fresh -= 1;
       log(battle, `${c.name} storms off hungry! Reputation -2, Freshness -1.`);

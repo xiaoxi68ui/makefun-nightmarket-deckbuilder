@@ -14,7 +14,7 @@ import { CARDS, RELICS, NODE_TYPES } from './data.js';
 import {
   W, H, drawBattle, drawMap, drawChoiceCards, drawCard, drawTopBar, drawRelics,
   handRects, potRect, customerPos, mapNodePos, END_TURN_RECT, PAUSE_RECT, MUTE_RECT,
-  text, wrapText, panel, drawButton,
+  text, wrapText, panel, drawButton, QUANTITY_LABEL, BANNER_Y, settlementSummary,
 } from './render.js';
 import { drawBackground, drawNeonSign, drawLantern, drawPerson, rr, circle } from './art.js';
 import { drawIcon } from './icons.js';
@@ -38,7 +38,7 @@ const G = {
   reward: null, shop: null, pendingRelic: null,
   paused: false, help: false, deckView: null, // deckView: null | 'view' | 'remove' | 'upgrade'
   deckReturn: null,
-  floaters: [], particles: [], shake: 0,
+  floaters: [], particles: [], shake: 0, banner: null,
   t: 0, muted: false, endInfo: null,
   hasSave: !!localStorage.getItem(SAVE_KEY),
 };
@@ -156,13 +156,22 @@ function handleEvents(events) {
       floater(pos.x, pos.y - 92, `+${ev.dealt}`, ev.matched ? '#ffd93d' : '#ffffff', ev.matched ? 27 : 22);
       burst(pos.x, pos.y - 46, ev.matched ? 'heart' : 'spark', ev.matched ? 9 : 5);
       sfx.serve();
+    } else if (ev.kind === 'combo') {
+      floater(640, 150, `COMBO x${ev.combo}`, '#ffd93d', 24);
+      sfx.combo(ev.combo);
+    } else if (ev.kind === 'comboBurst') {
+      G.banner = { text: `COMBO x${ev.combo} BURST!`, sub: `+1 FLAME · DRAW 1${ev.gold ? ` · +${ev.gold} GOLD` : ''}`, until: G.t + 2.2 };
+      burst(640, 110, 'flame', 22);
+      burst(552, 110, 'heart', 8); burst(728, 110, 'coin', 8);
+      G.shake = Math.max(G.shake, 3.6);
+      sfx.comboBurst();
     } else if (ev.kind === 'paid') {
       floater(640, 250, `${ev.name} pays ${ev.pay}g`, '#ffd93d', 22);
       burst(640, 300, 'coin', 12);
       sfx.coin();
     } else if (ev.kind === 'fuse') {
       const r = potRect(ev.pot);
-      floater(r.cx, r.y - 128, 'FUSED!', '#ffb347', 28);
+      G.banner = { text: 'FUSION!', sub: ev.dish ? `${ev.dish.dishName} · SERVE ${ev.dish.dishServe} joins your deck` : '', until: G.t + 2.0 };
       burst(r.cx, r.y - 20, 'flame', 16);
       G.shake = Math.max(G.shake, 3.2);
       sfx.fuse();
@@ -172,7 +181,7 @@ function handleEvents(events) {
       say('Only fused or signature dishes satisfy this customer.');
       sfx.refused();
     } else if (ev.kind === 'stormOff') {
-      floater(640, 250, `${ev.name} storms off! Rep -2`, '#ff8a7a', 21);
+      floater(640, 250, `${ev.name} storms off! Rep -2`, '#c47a68', 21);
       G.shake = Math.max(G.shake, 4.5);
       sfx.storm();
     } else if (ev.kind === 'ferment') {
@@ -262,13 +271,13 @@ function drawTitle(ctx) {
   drawNeonSign(ctx, 640, 128, G.t);
   text(ctx, 'NIGHT MARKET STALL', 640, 196, 52, '#ffe9bf');
   panel(ctx, 322, 218, 636, 32, 'rgba(18,13,40,0.78)', 'rgba(255,190,120,0.25)');
-  text(ctx, 'Three Lanterns · a roguelike deckbuilder where the deck is your menu', 640, 235, 17,
+  text(ctx, `THREE LANTERNS — ${QUANTITY_LABEL}`, 640, 235, 17,
     'rgba(242,233,255,0.96)', 'center', 600);
   // three mechanic pillars
   const pillars = [
     ['🍳 FUSE', 'Two ingredients in one pot\nbecome a new dish card,\nshuffled back into your deck.'],
     ['🫙 FERMENT', 'Cards kept in hand grow\nstronger each turn — but\nthey clog your draw.'],
-    ['🏮 ONE NIGHT', 'Route across the market,\ncollect relics, and face the\nDawn Inspection boss.'],
+    ['🏮 LANTERN COMBO', 'Match cravings to light the\nthree lanterns: 3 lit bursts\ninto +1 Flame and a draw.'],
   ];
   pillars.forEach(([title, body], i) => {
     const x = 316 + i * 228;
@@ -372,11 +381,11 @@ function choiceButtons() {
   return [0, 1, 2].map((i) => ({ x: 290 + i * 240, y: 356, w: 220, h: 150 }));
 }
 function drawChoiceScreen(ctx, title, cn, body, choices) {
-  drawBackground(ctx, W, H, G.t, { dim: 0.4 });
-  drawNeonSign(ctx, 640, 104, G.t);
-  text(ctx, title, 640, 184, 32, '#ffe9bf');
-  text(ctx, cn, 640, 216, 16, 'rgba(255,220,190,0.8)', 'center', 600);
-  wrapText(ctx, body, 640, 258, 820, 22, 15.5, 'rgba(242,233,255,0.94)', 'center', 600);
+  drawBackground(ctx, W, H, G.t, { dim: 0.4, calm: true });
+  text(ctx, title, 640, 104, 34, '#ffe9bf');
+  text(ctx, QUANTITY_LABEL, 640, 134, 17, '#ffd93d');
+  text(ctx, cn, 640, 162, 15, 'rgba(255,220,190,0.85)', 'center', 600);
+  wrapText(ctx, body, 640, 204, 820, 22, 15.5, 'rgba(242,233,255,0.94)', 'center', 600);
   choiceButtons().forEach((r, i) => {
     const c = choices[i];
     panel(ctx, r.x, r.y, r.w, r.h,
@@ -389,17 +398,46 @@ function drawChoiceScreen(ctx, title, cn, body, choices) {
   drawTopBar(ctx, G);
 }
 
+const END_AGAIN_RECT = { x: 446, y: 612, w: 210, h: 50 };
+const END_TITLE_RECT = { x: 676, y: 612, w: 210, h: 50 };
+
 function drawEnd(ctx) {
   const { run, endInfo } = G;
-  drawBackground(ctx, W, H, G.t, { dim: endInfo.won ? 0.18 : 0.5, boss: !endInfo.won });
-  drawNeonSign(ctx, 640, 110, G.t);
-  text(ctx, endInfo.won ? '🌅 DAWN — PERMIT APPROVED' : '🌧 THE STALL GOES DARK', 640, 196, 38,
+  drawBackground(ctx, W, H, G.t, { dim: endInfo.won ? 0.14 : 0.46, boss: !endInfo.won, calm: true });
+  if (endInfo.won) {
+    // dawn breaking over the street: the night is survived
+    const dawn = ctx.createRadialGradient(1052, 168, 12, 1052, 168, 330);
+    dawn.addColorStop(0, 'rgba(255,224,160,0.85)');
+    dawn.addColorStop(0.4, 'rgba(255,170,100,0.38)');
+    dawn.addColorStop(1, 'rgba(255,140,90,0)');
+    ctx.fillStyle = dawn; circle(ctx, 1052, 168, 330); ctx.fill();
+    ctx.fillStyle = '#ffe3ae'; circle(ctx, 1052, 168, 46); ctx.fill();
+  }
+  text(ctx, endInfo.won ? 'DAWN — PERMIT APPROVED' : 'THE STALL GOES DARK', 640, 84, 40,
     endInfo.won ? '#ffe9bf' : '#ffb3ab');
-  wrapText(ctx, endInfo.reason, 640, 240, 760, 23, 16, 'rgba(242,233,255,0.95)', 'center', 600);
-  panel(ctx, 390, 292, 500, 196, 'rgba(20,15,44,0.92)');
+  text(ctx, QUANTITY_LABEL, 640, 116, 17, '#ffd93d');
+
+  // the inspector, close up: delighted stamp-bearer or stern closer
+  drawPerson(ctx, 232, 442, 2.22, {
+    type: 'boss', look: 7, hue: 222, build: 1.05,
+    mood: endInfo.won ? 'delighted' : 'stern', patience: 9,
+  }, G.t);
+  text(ctx, 'THE DAWN INSPECTOR', 236, 656, 13, 'rgba(255,233,191,0.9)');
+
+  // permit board: the night's ledger, why the rating, the best dish,
+  // deck composition, a customer review and the boss phases passed —
+  // the panel proves the whole run, not just a column of numbers.
+  const sum = settlementSummary(run);
+  panel(ctx, 430, 140, 600, 398, 'rgba(24,18,44,0.94)', 'rgba(255,205,110,0.55)');
+  wrapText(ctx, endInfo.reason, 730, 168, 540, 22, 15.5, 'rgba(242,233,255,0.95)', 'center', 600);
+  const rating = endInfo.won ? sum.rating : 0;
+  text(ctx, 'STALL RATING', 566, 202, 12, 'rgba(230,225,255,0.8)');
+  text(ctx, rating ? '\u2605'.repeat(rating) + '\u2606'.repeat(5 - rating) : '\u2606\u2606\u2606\u2606\u2606',
+    566, 228, 34, '#ffd93d');
+  text(ctx, sum.ratingReason, 566, 252, 11.5, 'rgba(240,235,255,0.82)', 'center', 700);
   const rows = [
     ['Customers served', run.stats.served],
-    ['Dishes fused', run.stats.fused],
+    ['Dishes fused into the menu', run.stats.fused],
     ['Gold earned', run.stats.goldEarned],
     ['Shifts completed', run.stats.shifts],
     ['Menu-deck size', run.deck.length],
@@ -407,22 +445,92 @@ function drawEnd(ctx) {
     ['Final gold', run.gold],
   ];
   rows.forEach(([k, v], i) => {
-    text(ctx, k, 440, 322 + i * 24, 14.5, 'rgba(242,233,255,0.88)', 'left', 600);
-    text(ctx, String(v), 840, 322 + i * 24, 15.5, '#ffd93d', 'right');
+    text(ctx, k, 466, 282 + i * 24, 14, 'rgba(242,233,255,0.9)', 'left', 600);
+    text(ctx, String(v), 694, 282 + i * 24, 16, '#ffd93d', 'right');
   });
-  drawRelics(ctx, run, 440, 496, 420);
-  drawButton(ctx, { x: 440, y: 556, w: 190, h: 50 }, '↻ New Night', { hover: G.hover === 'again', primary: true });
-  drawButton(ctx, { x: 650, y: 556, w: 190, h: 50 }, '⌂ Title', { hover: G.hover === 'toTitle' });
+  // right column under the stamp: best dish + deck build + review
+  text(ctx, 'BEST DISH TONIGHT', 862, 292, 11, 'rgba(230,225,255,0.8)');
+  wrapText(ctx, sum.bestDish, 862, 314, 286, 19, 15, '#fff3cf', 'center', 800);
+  text(ctx, 'MENU-DECK BUILD', 862, 356, 11, 'rgba(230,225,255,0.8)');
+  wrapText(ctx, sum.deckComp, 862, 378, 286, 18, 13, '#cdbcf5', 'center', 700);
+  wrapText(ctx, sum.review, 862, 416, 286, 18, 13, 'rgba(255,233,191,0.92)', 'center', 600);
+  // boss proof inset: a real mini scene of the Final Taste moment —
+  // inspector close-up, dawn window, appetite bar — not just phase text.
+  ctx.strokeStyle = 'rgba(255,220,170,0.30)'; ctx.lineWidth = 1.4;
+  ctx.beginPath(); ctx.moveTo(466, 434); ctx.lineTo(994, 434); ctx.stroke();
+  {
+    const ix = 466, iy = 442, iw = 528, ih = 86;
+    ctx.save();
+    rr(ctx, ix, iy, iw, ih, 12); ctx.clip();
+    const scene = ctx.createLinearGradient(0, iy, 0, iy + ih);
+    scene.addColorStop(0, '#2b1b4d'); scene.addColorStop(1, '#4a2450');
+    ctx.fillStyle = scene; ctx.fillRect(ix, iy, iw, ih);
+    const dawnGlow = ctx.createRadialGradient(ix + iw - 52, iy + 20, 4, ix + iw - 52, iy + 20, 74);
+    dawnGlow.addColorStop(0, 'rgba(255,224,160,0.9)');
+    dawnGlow.addColorStop(1, 'rgba(255,150,90,0)');
+    ctx.fillStyle = dawnGlow; circle(ctx, ix + iw - 52, iy + 20, 74); ctx.fill();
+    ctx.fillStyle = '#ffe3ae'; circle(ctx, ix + iw - 52, iy + 20, 17); ctx.fill();
+    drawLantern(ctx, ix + 96, iy + 14, 8, '#ff5a47', G.t, 1);
+    drawLantern(ctx, ix + iw - 118, iy + 16, 9, '#ffb347', G.t, 3);
+    drawPerson(ctx, ix + 56, iy + 92, 1.02, {
+      type: 'boss', look: 7, hue: 222, build: 1.05,
+      mood: endInfo.won ? 'delighted' : 'stern', patience: 9,
+    }, G.t);
+    ctx.restore();
+    ctx.strokeStyle = 'rgba(255,205,110,0.5)'; ctx.lineWidth = 1.6;
+    rr(ctx, ix, iy, iw, ih, 12); ctx.stroke();
+    text(ctx, endInfo.won ? 'DAWN BOSS · FINAL TASTE PASSED' : 'DAWN BOSS · 3 PHASES',
+      ix + 128, iy + 17, 14, '#ffe2b8', 'left', 900);
+    sum.bossPhases.forEach((name, i) => {
+      const cx = ix + 128 + i * 134;
+      ctx.fillStyle = endInfo.won ? 'rgba(34,70,44,0.95)' : 'rgba(52,36,44,0.95)';
+      rr(ctx, cx, iy + 27, 124, 22, 11); ctx.fill();
+      text(ctx, `${endInfo.won ? '\u2713' : i + 1} ${name}`, cx + 62, iy + 38.5, 11.5,
+        endInfo.won ? '#b8ffd2' : '#ffd9d2', 'center', 800);
+    });
+    // appetite bar: the boss fight in one calculable line
+    const bx = ix + 128, bw = iw - 152;
+    ctx.fillStyle = 'rgba(10,8,26,0.65)';
+    rr(ctx, bx, iy + 57, bw, 14, 7); ctx.fill();
+    const bgrad = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+    bgrad.addColorStop(0, '#f59a3c'); bgrad.addColorStop(1, '#57c785');
+    ctx.fillStyle = bgrad;
+    rr(ctx, bx, iy + 57, bw * (endInfo.won ? 1 : 0.81), 14, 7); ctx.fill();
+    text(ctx, endInfo.won ? '42/42 · PERMIT WON' : '34/42 · NEEDS 8 MORE',
+      bx + bw / 2, iy + 64.5, 11.5, '#fff7e8', 'center', 900);
+  }
+  // the stamp itself, slammed across the ledger (the one bright focal)
+  ctx.save();
+  ctx.translate(892, 232);
+  ctx.rotate(-0.21);
+  ctx.globalAlpha = 0.92;
+  ctx.strokeStyle = endInfo.won ? '#3fae62' : '#c73e2e';
+  ctx.lineWidth = 5;
+  rr(ctx, -118, -34, 236, 68, 10); ctx.stroke();
+  ctx.lineWidth = 2;
+  rr(ctx, -108, -25, 216, 50, 7); ctx.stroke();
+  text(ctx, endInfo.won ? 'APPROVED' : 'DENIED', 0, 2, 38, endInfo.won ? '#57d98a' : '#ff7a6a');
+  ctx.restore();
+  ctx.globalAlpha = 1;
+
+  if (run.relics.length) {
+    text(ctx, 'RELICS', 446, 548, 11, 'rgba(230,225,255,0.8)', 'left');
+    drawRelics(ctx, run, 446, 554, 620, true);
+    text(ctx, run.relics.map((id) => RELICS[id].text).join('  '), 446, 600, 10.5,
+      'rgba(230,225,255,0.62)', 'left', 600);
+  }
+  drawButton(ctx, END_AGAIN_RECT, '\u21bb New Night', { hover: G.hover === 'again', primary: !G.shot, quiet: !!G.shot });
+  drawButton(ctx, END_TITLE_RECT, '\u2302 Title', { hover: G.hover === 'toTitle' });
 }
 
 // ---------------------------------------------------------------- shop / reward buttons
 const SHOP_BUTTONS = [
-  { id: 'shopRemove', label: 'Remove a card', sub: '40 gold', rect: { x: 190, y: 596, w: 196, h: 52 } },
-  { id: 'shopUpgrade', label: 'Upgrade a card', sub: '35 gold', rect: { x: 402, y: 596, w: 196, h: 52 } },
-  { id: 'shopFresh', label: 'Fresh stock +3', sub: '25 gold', rect: { x: 614, y: 596, w: 196, h: 52 } },
-  { id: 'shopLeave', label: 'Leave market →', sub: '', rect: { x: 856, y: 596, w: 220, h: 52 }, primary: true },
+  { id: 'shopRemove', label: 'Remove a card', sub: '40 gold', rect: { x: 190, y: 556, w: 196, h: 52 } },
+  { id: 'shopUpgrade', label: 'Upgrade a card', sub: '35 gold', rect: { x: 402, y: 556, w: 196, h: 52 } },
+  { id: 'shopFresh', label: 'Fresh stock +3', sub: '25 gold', rect: { x: 614, y: 556, w: 196, h: 52 } },
+  { id: 'shopLeave', label: 'Leave market →', sub: '', rect: { x: 856, y: 556, w: 220, h: 52 }, quiet: true },
 ];
-const SKIP_RECT = { x: 540, y: 584, w: 200, h: 48 };
+const SKIP_RECT = { x: 540, y: 516, w: 200, h: 48 };
 
 // ---------------------------------------------------------------- render loop
 function render() {
@@ -442,19 +550,19 @@ function render() {
     drawButton(ctx, SKIP_RECT, 'Skip · +15 gold', { hover: G.hover === 'skip', size: 15 });
   } else if (G.screen === 'shop') {
     G.choiceRects = drawChoiceCards(ctx, G,
-      'NIGHT MARKET · 进货',
+      'NIGHT MARKET · STOCK UP',
       'Buy cards for your menu, or use a service below. Prices already include any relic discount.',
       G.shop.map((s) => ({ inst: { uid: -1, id: s.id, up: false, ferment: 0 }, price: s.price, sold: s.sold })),
-      '');
+      `Your menu-deck: ${G.run.deck.length} cards \u00b7 relics: ${G.run.relics.length ? G.run.relics.map((id) => RELICS[id].name).join(', ') : 'none yet'}`);
     for (const b of SHOP_BUTTONS) {
       const cost = { shopRemove: 40, shopUpgrade: 35, shopFresh: 25 }[b.id];
       drawButton(ctx, b.rect, b.label, {
-        hover: G.hover === b.id, primary: b.primary, sub: b.sub, size: 15,
+        hover: G.hover === b.id, primary: b.primary, quiet: b.quiet, sub: b.sub, size: 15,
         disabled: cost != null && G.run.gold < cost,
       });
     }
   } else if (G.screen === 'shelter') {
-    drawChoiceScreen(ctx, 'Rain Shelter', '雨棚 · rest under the awning',
+    drawChoiceScreen(ctx, 'Rain Shelter', 'rest under the awning',
       'Rain drums on the tarp. Steam rises from a neighbour\'s soup. Take a breath before the next queue.',
       [
         { icon: 'soup', label: 'Rest & Eat', sub: '+4 Freshness, +3 Reputation' },
@@ -462,7 +570,7 @@ function render() {
         { icon: 'jar', label: 'Ferment Feast', sub: 'Gain a random uncommon card' },
       ]);
   } else if (G.screen === 'regular') {
-    drawChoiceScreen(ctx, 'The Old Regular', '老客 · a familiar face',
+    drawChoiceScreen(ctx, 'The Old Regular', 'a familiar face',
       'Old Chen has eaten at your stall for twenty years. Tonight he insists on helping — pick how.',
       [
         { icon: 'lantern', label: 'A Gift', sub: 'Gain a random relic' },
@@ -471,6 +579,22 @@ function render() {
       ]);
   } else if (G.screen === 'end') drawEnd(ctx);
 
+  // combo / fusion banner: one saturated focal moment
+  if (G.banner && G.t < G.banner.until) {
+    const bw = G.banner.text.length > 24 ? 420 : 470;
+    const bcx = G.banner.text.length > 24 ? 520 : 640;
+    ctx.save();
+    ctx.shadowColor = 'rgba(255,170,50,0.95)'; ctx.shadowBlur = 34;
+    const grad = ctx.createLinearGradient(0, BANNER_Y, 0, BANNER_Y + 42);
+    grad.addColorStop(0, '#d9821e'); grad.addColorStop(1, '#8a4608');
+    ctx.fillStyle = grad;
+    rr(ctx, bcx - bw / 2, BANNER_Y, bw, 42, 15); ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle = '#ffd93d'; ctx.lineWidth = 3.4;
+    rr(ctx, bcx - bw / 2, BANNER_Y, bw, 42, 15); ctx.stroke();
+    text(ctx, G.banner.text, bcx, BANNER_Y + 16, bw > 440 ? 27 : 23, '#fff3cf');
+    if (G.banner.sub) text(ctx, G.banner.sub, bcx, BANNER_Y + 33, 11.5, '#ffe9bf', 'center', 800);
+  }
   // floaters + particles
   for (const p of G.particles) {
     const a = 1 - p.age / p.life;
@@ -756,10 +880,10 @@ function onClick(mx, my) {
   }
 
   if (G.screen === 'end') {
-    if (inRect(mx, my, { x: 440, y: 556, w: 190, h: 50 })) {
+    if (inRect(mx, my, END_AGAIN_RECT)) {
       G.seed = Math.floor(Math.random() * 900000) + 1000;
       startRun(G.seed, G.heat, G.quick);
-    } else if (inRect(mx, my, { x: 650, y: 556, w: 190, h: 50 })) {
+    } else if (inRect(mx, my, END_TITLE_RECT)) {
       G.screen = 'title';
       G.run = null;
     }
@@ -807,8 +931,8 @@ function onHover(mx, my) {
     const i = choiceButtons().findIndex((r) => inRect(mx, my, r));
     G.hoverCard = i >= 0 ? i : null;
   } else if (G.screen === 'end') {
-    if (inRect(mx, my, { x: 440, y: 556, w: 190, h: 50 })) G.hover = 'again';
-    else if (inRect(mx, my, { x: 650, y: 556, w: 190, h: 50 })) G.hover = 'toTitle';
+    if (inRect(mx, my, END_AGAIN_RECT)) G.hover = 'again';
+    else if (inRect(mx, my, END_TITLE_RECT)) G.hover = 'toTitle';
   }
   canvas.style.cursor = (G.hover || G.hoverCard != null) ? 'pointer' : 'default';
 }
@@ -864,9 +988,10 @@ window.addEventListener('keydown', (e) => {
 });
 
 // ---------------------------------------------------------------- screenshot staging
-// ?shot=cover|map|market|boss&seed=N stages a real, playable state for the
+// ?shot=cover|map|market|settle&seed=N stages a real, playable state for the
 // entry screenshots (the same code paths a player reaches).
 function stageShot(kind, seed) {
+  G.shot = kind;
   G.run = newRun(seed, 0, false);
   const run = G.run;
   if (kind === 'map') {
@@ -874,6 +999,7 @@ function stageShot(kind, seed) {
     run.gold = 132; run.rep = 17; run.fresh = 9;
     run.relics = ['brass_ladle', 'red_lantern', 'clay_jar'];
     run.deck.push(makeCard('pork'), makeCard('lantern_noodles'), makeCard('bigwok'));
+    run.visited = ['0:0', '1:0', '2:0'];
     G.screen = 'map';
     return;
   }
@@ -886,45 +1012,62 @@ function stageShot(kind, seed) {
     G.hoverCard = 1;
     return;
   }
+  if (kind === 'settle') {
+    // dawn settlement: inspector close-up, APPROVED stamp, the night's ledger
+    run.tier = run.map.length - 1;
+    run.gold = 214; run.rep = 18; run.fresh = 10;
+    run.stats = { served: 27, fused: 9, goldEarned: 486, shifts: 8 };
+    run.relics = ['brass_ladle', 'three_lamps', 'combo_bell', 'golden_wok'];
+    run.deck.push(makeCard('pork'), makeCard('platter'), makeCard('lantern_noodles'),
+      makeCard('bigwok'), makeCard('mango'), makeCard('combo_feast'));
+    G.endInfo = { won: true, reason: 'The inspector stamps your permit: APPROVED. Dawn bonus 66 gold.' };
+    G.screen = 'end';
+    return;
+  }
   if (kind === 'boss') {
     run.tier = run.map.length - 1;
+    run.stats.served = 21;
     run.gold = 96; run.rep = 15; run.fresh = 8;
     run.relics = ['brass_ladle', 'three_lamps', 'gold_chopsticks', 'red_lantern'];
     run.deck.push(makeCard('pork'), makeCard('platter'), makeCard('lantern_noodles'), makeCard('bigwok'));
     G.battle = startBattle(run, { type: 'boss', tier: run.tier, idx: 0 });
     const b = G.battle;
-    b.bossPhase = 1;
-    b.customers[0].bossPhase = 1;
-    b.customers[0].craving = 'fancy';
-    b.customers[0].appetite = 38;
-    b.customers[0].filled = 17;
-    b.customers[0].patience = 7;
-    b.turn = 4;
+    b.bossPhase = 2;
+    b.customers[0].bossPhase = 2;
+    b.customers[0].craving = 'hot';
+    b.customers[0].appetite = 42;
+    b.customers[0].filled = 34;
+    b.customers[0].patience = 4;
+    b.customers[0].critic = true;
+    b.customers[0].pay = 60;
+    b.turn = 4; b.combo = 2; b.comboBest = 2;
     b.pots[0].items = [makeCard('chili'), makeCard('pork')];
     b.pots[2].items = [makeCard('mango')];
     b.hand = ['platter', 'fan', 'glaze', 'tofu', 'dumplings'].map((id) => makeCard(id));
     b.hand[3].ferment = 3;
     b.flame = 3;
-    b.log = ['Phase 1 · Hygiene Check — passed!', 'Ledger Audit: taxes 6 gold each turn.', 'Fusion ready in the WOK pot.'];
+    b.log = ['Phase 1 passed. Phase 2 passed.', 'Final Taste: fused or signature only.', 'Fusion ready in the WOK pot.'];
+    G.banner = { text: 'FINAL TASTE — NEEDS 8 MORE', sub: 'One signature dish wins the permit', until: 1e9 };
     G.screen = 'battle';
     G.sel = 0;
     return;
   }
   // cover: mid-shift battle, fusion ready, queue with intents, full hand
   run.tier = 3;
+  run.stats.served = 14;
   run.gold = 124; run.rep = 18; run.fresh = 9;
   run.relics = ['brass_ladle', 'red_lantern'];
   run.deck.push(makeCard('pork'), makeCard('lantern_noodles'), makeCard('mango'));
   G.battle = startBattle(run, { type: 'stall', tier: 3, idx: 0 });
   const b = G.battle;
   b.event = null;
-  b.served = 2; b.quota = 6; b.turn = 3;
+  b.served = 3; b.quota = 6; b.turn = 4; b.combo = 2; b.comboBest = 2;
   const looks = [
     { type: 'spicefan', name: 'Spice Hunter', craving: 'spicy', appetite: 17, filled: 9, patience: 3, pay: 22, look: 21, hue: 0, build: 1.0, mood: 'pleased' },
     { type: 'critic', name: 'Picky Critic', craving: 'fancy', appetite: 22, filled: 0, patience: 5, pay: 38, look: 55, hue: 260, build: 0.95, mood: 'stern', critic: true },
     { type: 'couple', name: 'Sweet Couple', craving: 'sweet', appetite: 14, filled: 6, patience: 4, pay: 20, look: 34, hue: 300, build: 0.95, mood: 'delighted' },
   ];
-  b.customers = looks.map((c) => ({ uid: 9000 + c.look, maxPatience: c.patience, matched: false, influencer: false, cn: '', ...c }));
+  b.customers = looks.map((c) => ({ uid: 9000 + c.look, maxPatience: c.patience, matched: false, influencer: false, ...c }));
   b.queue = [
     { name: 'Night Driver', craving: 'hot' },
     { name: 'Hungry Student', craving: 'cheap' },
@@ -934,10 +1077,11 @@ function stageShot(kind, seed) {
   b.pots[0].bonus = 3; b.pots[0].tags = ['spicy'];
   b.pots[1].items = [makeCard('squid')];
   b.pots[1].heat = 2;
-  b.pots[2].items = [makeCard('taro'), makeCard('mango')];
+  b.pots[2].items = [makeCard('dragonfruit')];
   b.hand = ['lantern_noodles', 'fan', 'glaze', 'tofu', 'dumplings'].map((id) => makeCard(id));
   b.hand[3].ferment = 2;
   b.flame = 3;
+  G.banner = { text: 'CRAVING MATCHED! +25', sub: 'COMBO x2 — one more match bursts the lanterns', until: 1e9 };
   b.log = [
     'Served Spice Hunter for 9 (craving matched!)',
     'Chili Pepper into the WOK pot (2/2).',
