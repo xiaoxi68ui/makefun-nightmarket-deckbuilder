@@ -43,6 +43,9 @@ function schedule() {
       if (b >= -5 && s % 4 === 0) pluck(freq(b - 12), nextNoteAt, 0.22, 'sine');
     }
     if (s % 8 === 4) brush(nextNoteAt);
+    if (s % 4 === 0) woodblock(nextNoteAt, s % 16 === 0 ? 0.075 : 0.045);
+    if (s % 8 === 6) pluck(freq(MELODY[s] + 7), nextNoteAt, 0.035, 'sine'); // harmony fifth
+    if (s % 16 === 14) pluck(freq(19), nextNoteAt, 0.045, 'sine'); // distant market bell
     if (s % 16 === 0) { // warm pad chord under the pluck line
       for (const semi of [0, 7, 12]) pluck(freq(semi - 12), nextNoteAt, 0.055, 'sine');
     }
@@ -61,6 +64,18 @@ function pluck(f, at, vol, type) {
   gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.62);
   osc.connect(gain); gain.connect(musicGain);
   osc.start(at); osc.stop(at + 0.66);
+}
+
+function woodblock(at, vol) {
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(760, at);
+  osc.frequency.exponentialRampToValueAtTime(420, at + 0.07);
+  gain.gain.setValueAtTime(vol, at);
+  gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.09);
+  osc.connect(gain); gain.connect(musicGain);
+  osc.start(at); osc.stop(at + 0.1);
 }
 
 function brush(at) {
@@ -130,4 +145,7 @@ export const sfx = {
   click() { tone(520, 0.05, 0.06, 'triangle'); },
   combo(n) { tone(587 * Math.pow(2, (n % 3) * 4 / 12), 0.16, 0.12, 'triangle'); tone(880, 0.12, 0.07, 'sine', null, 0.05); },
   comboBurst() { [659, 784, 988, 1318].forEach((f, i) => tone(f, 0.34, 0.13, 'triangle', null, i * 0.07)); noiseBurst(0.3, 0.1, 5000, 'highpass'); },
+  ferment() { [0, 1, 2, 3].forEach((i) => tone(520 + i * 150, 0.11, 0.055, 'sine', 760 + i * 170, i * 0.055)); },
+  whoosh() { noiseBurst(0.18, 0.09, 1500, 'bandpass'); },
+  stamp() { tone(118, 0.24, 0.2, 'sine', 62); noiseBurst(0.12, 0.12, 500, 'lowpass'); },
 };

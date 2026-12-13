@@ -79,15 +79,15 @@ export function newRun(seed, heat = 0, quick = false) {
 }
 
 export function genMap(rng, quick) {
-  const tiers = quick ? 6 : 9;
+  const tiers = quick ? 8 : 12;
   const map = [];
   for (let t = 0; t < tiers; t++) {
-    if (t === 0) { map.push([{ type: 'open', tier: t, idx: 0 }]); continue; }
-    if (t === tiers - 1) { map.push([{ type: 'boss', tier: t, idx: 0 }]); continue; }
+    if (t === 0) { map.push([{ type: 'open', tier: t, idx: 0, act: 0 }]); continue; }
+    if (t === tiers - 1) { map.push([{ type: 'boss', tier: t, idx: 0, act: Math.floor(t / 4) }]); continue; }
     if (t === tiers - 2) {
       map.push([
-        { type: 'shelter', tier: t, idx: 0 },
-        { type: 'market', tier: t, idx: 1 },
+        { type: 'shelter', tier: t, idx: 0, act: Math.floor(t / 4) },
+        { type: 'market', tier: t, idx: 1, act: Math.floor(t / 4) },
       ]);
       continue;
     }
@@ -98,7 +98,7 @@ export function genMap(rng, quick) {
     for (let i = 0; i < count; i++) {
       let type = rng.pick(pool);
       if (nodes.some((n) => n.type === type) && rng.chance(0.7)) type = 'stall';
-      nodes.push({ type, tier: t, idx: i });
+      nodes.push({ type, tier: t, idx: i, act: Math.floor(t / 4) });
     }
     if (t === 2 && !nodes.some((n) => n.type === 'market')) nodes[0].type = 'market';
     map.push(nodes);
@@ -119,6 +119,12 @@ export function hasRelic(run, id) { return run.relics.includes(id); }
 export function stallLevel(run) {
   return Math.min(5, 1 + Math.floor((run.stats?.served || 0) / 6) + Math.floor(run.relics.length / 3));
 }
+export function relicChoices(run, rng, n = 3) {
+  const left = RELIC_IDS.filter((id) => !run.relics.includes(id));
+  const out = [];
+  while (left.length && out.length < n) out.push(left.splice(rng.int(left.length), 1)[0]);
+  return out;
+}
 export function gainRelic(run, rng) {
   const left = RELIC_IDS.filter((id) => !run.relics.includes(id));
   if (!left.length) return null;
@@ -129,16 +135,19 @@ export function gainRelic(run, rng) {
 
 // ---------------------------------------------------------------- battle setup
 const QUEUE_POOLS = [
-  ['student', 'auntie', 'grandpa', 'worker', 'couple'],
-  ['student', 'driver', 'spicefan', 'auntie', 'worker', 'couple', 'tourist'],
-  ['driver', 'spicefan', 'tourist', 'worker', 'influencer', 'auntie', 'critic'],
+  ['student', 'auntie', 'grandpa', 'worker', 'couple', 'baker', 'monk'],
+  ['student', 'driver', 'spicefan', 'auntie', 'worker', 'couple', 'tourist', 'nurse', 'busker'],
+  ['driver', 'spicefan', 'tourist', 'worker', 'influencer', 'auntie', 'critic', 'sailor', 'gambler'],
+  ['sailor', 'gambler', 'critic', 'influencer', 'spicefan', 'tourist', 'nurse', 'driver'],
 ];
 
 export function makeCustomer(rng, type, depth, run, eventId) {
   const base = CUSTOMERS[type];
   let craving = base.craving;
   if (eventId === 'heatwave' && rng.chance(0.6)) craving = rng.pick(['sweet', 'fresh']);
-  const scale = 1 + depth * 0.12 + (run ? run.heat * 0.14 : 0);
+  if (eventId === 'exam_night' && rng.chance(0.7)) craving = 'cheap';
+  if (eventId === 'food_tour' && rng.chance(0.7)) craving = 'fancy';
+  const scale = 1 + depth * 0.09 + (run ? run.heat * 0.14 : 0);
   return {
     uid: nextUid++, type, name: base.name,
     craving,
@@ -146,9 +155,9 @@ export function makeCustomer(rng, type, depth, run, eventId) {
     filled: 0,
     patience: Math.max(2, base.patience - (run && run.heat >= 2 ? 1 : 0)
       - (eventId === 'influencer' ? 1 : 0)
-      + (run && hasRelic(run, 'queue_rope') ? 1 : 0)),
+      + (run && hasRelic(run, 'queue_rope') ? 1 : 0) + (run && hasRelic(run, 'patience_clock') ? 1 : 0) - (eventId === 'midnight_sale' ? 1 : 0)),
     maxPatience: 0, // filled below
-    pay: base.pay + depth * 2 + (eventId === 'festival' ? 4 : 0),
+    pay: base.pay + depth * 2 + (eventId === 'festival' ? 4 : 0) + (eventId === 'wedding' ? 6 : 0) + (eventId === 'food_tour' ? 5 : 0) + (eventId === 'midnight_sale' ? 4 : 0) + (eventId === 'blackout' ? 2 : 0),
     critic: !!base.critic, influencer: !!base.influencer,
     matched: false, mood: 'waiting', look: rng.int(100000),
     hue: base.hue, build: base.build,
@@ -164,8 +173,8 @@ export function startBattle(run, node) {
   if (!isBoss && depth >= 2 && rng.chance(isChallenge ? 0.75 : 0.4)) {
     event = rng.pick(EVENTS);
   }
-  const quota = isBoss ? 3 : (run.quick ? 4 : 5) + (isChallenge ? 2 : 0) + Math.floor(depth / 3);
-  const pool = QUEUE_POOLS[Math.min(2, Math.floor(depth / 3))];
+  const quota = isBoss ? 3 : (run.quick ? 4 : 5) + (isChallenge ? 2 : 0) + Math.floor(depth / 4);
+  const pool = QUEUE_POOLS[Math.min(3, Math.floor(depth / 3))];
   const queue = [];
   if (isBoss) {
     queue.push(bossCustomer(rng, 0, run));
@@ -188,7 +197,7 @@ export function startBattle(run, node) {
     customers: [], queue,
     pots: LANES.map((lane) => ({
       lane: lane.id, items: [], heat: 0, bonus: 0, tags: [],
-      closed: !!(event && event.id === 'rain' && lane.id === 'dessert' && !hasRelic(run, 'rain_tarp')),
+      closed: !!((event && event.id === 'rain' && lane.id === 'dessert' && !hasRelic(run, 'rain_tarp')) || (event && event.id === 'typhoon' && lane.id === 'grill')),
     })),
     hand: [], drawPile: rng.shuffle(run.deck.map((c) => ({ ...c, ferment: 0 }))),
     discard: [], exhaust: [],
@@ -199,6 +208,8 @@ export function startBattle(run, node) {
   };
   if (hasRelic(run, 'red_lantern')) battle.flame += 1;
   if (hasRelic(run, 'thermos')) run.fresh = Math.min(run.maxFresh, run.fresh + 2);
+  if (hasRelic(run, 'copper_kettle')) run.fresh = Math.min(run.maxFresh, run.fresh + 1);
+  if (event && event.id === 'blackout') battle.flame = Math.max(1, battle.flame - 1);
   while (battle.customers.length < 3 && battle.queue.length) {
     battle.customers.push(battle.queue.shift());
   }
@@ -216,7 +227,7 @@ export function bossCustomer(rng, phase, run) {
   const p = BOSS_PHASES[phase];
   const c = {
     uid: nextUid++, type: 'boss', name: 'Dawn Inspector',
-    craving: p.craving, appetite: p.appetite + phase * 3 + (run ? run.heat * 6 : 0), filled: 0,
+    craving: p.craving, appetite: p.appetite + (run ? run.heat * 6 : 0), filled: 0, // atlas: 34/38/42 at heat 0
     patience: 9, maxPatience: 9, pay: 0,
     critic: !!p.critic, influencer: false, matched: false, mood: 'stern',
     look: 777, hue: 220, build: 1.1, bossPhase: phase,
@@ -256,7 +267,7 @@ export function fermentHand(run, battle, extra = 0) {
   for (const inst of battle.hand) {
     const def = cardDef(inst);
     if (def.serve == null) continue;
-    const g = gain + (inst.id === 'tofu' ? 1 : 0);
+    const g = gain + (inst.id === 'tofu' ? 2 : 0); // card text: Ferments +2 extra
     const before = inst.ferment || 0;
     inst.ferment = Math.min(8, before + g);
     if (inst.ferment > before) grown++;
@@ -278,7 +289,7 @@ export function fusionPreview(run, battle, potIdx) {
     + 4 + (recipe ? recipe.bonus : 0) + (laneFit === 2 ? 2 : 0)
     + pot.heat + pot.bonus
     + (battle.powers.bigwok ? 3 : 0)
-    + (recipe && hasRelic(run, 'golden_wok') ? 4 : 0)
+    + (recipe && hasRelic(run, 'golden_wok') ? 4 : 0) + (recipe && hasRelic(run, 'recipe_scroll') ? 2 : 0) + (lane.id === 'grill' && hasRelic(run, 'iron_tongs') ? 3 : 0)
     + (hasRelic(run, 'brass_ladle') ? 2 : 0);
   const tags = [...new Set([...(da.tags || []), ...(db.tags || []), ...pot.tags, lane.tag, 'fancy'])];
   const name = recipe ? recipe.name : `${da.name.split(' ').pop()} & ${db.name.split(' ').pop()} ${lane.name === 'DESSERT' ? 'Sundae' : lane.name === 'GRILL' ? 'Skewer Plate' : 'Wok Toss'}`;
@@ -300,7 +311,7 @@ export function cookPot(run, battle, potIdx, free = false) {
   run.stats.fused++;
   log(battle, `FUSED ${preview.name} (serve ${preview.serve}) — shuffled into your deck via discard.`);
   const events = [{ kind: 'fuse', pot: potIdx, dish }];
-  if (hasRelic(run, 'three_lamps')) {
+  if (hasRelic(run, 'three_lamps') || battle.powers.steam_basket) {
     const rng = runRng(run);
     drawCards(run, battle, rng, 1);
     commitRng(run, rng);
@@ -323,16 +334,21 @@ export function serveTo(run, battle, custIdx, value, tags, sourceKind, cardId = 
   const matched = tags.includes(cust.craving);
   if (cardId === 'combo_feast') dealt += Math.min(12, (battle.combo || 0) * 4);
   if (battle.isBoss && isDish && hasRelic(run, 'dawn_stamp')) dealt += 4;
+  if (battle.isBoss && isDish && hasRelic(run, 'dawn_lantern')) dealt += 3;
+  if (sourceKind === 'signature' && hasRelic(run, 'jade_spoon')) dealt += 3;
+  if (sourceKind === 'signature' && battle.powers.menu_board) dealt += 3;
   if (matched) {
     dealt += Math.ceil(value * 0.5);
     cust.matched = true;
     // Lantern Combo: every craving match lights one of the three lanterns.
-    battle.combo = (battle.combo || 0) + 1;
+    const comboGain = battle.event && battle.event.id === 'combo_rush' ? 2 : 1;
+    const comboBefore = battle.combo || 0;
+    battle.combo = comboBefore + comboGain;
     battle.comboBest = Math.max(battle.comboBest || 0, battle.combo);
     events.push({ kind: 'combo', combo: battle.combo, cust: custIdx });
-    if (battle.combo % 3 === 0) {
+    if (Math.floor(battle.combo / 3) > Math.floor(comboBefore / 3)) {
       battle.combosLit = (battle.combosLit || 0) + 1;
-      battle.flame += 1;
+      battle.flame += 1 + (battle.powers.dawn_bell ? 1 : 0);
       const rng = runRng(run);
       drawCards(run, battle, rng, 1);
       commitRng(run, rng);
@@ -346,6 +362,12 @@ export function serveTo(run, battle, custIdx, value, tags, sourceKind, cardId = 
   }
   if (tags.includes('spicy') && hasRelic(run, 'chili_string')) dealt += 3;
   if (tags.includes('sweet') && hasRelic(run, 'sugar_jar')) dealt += 3;
+  const tagRelics = { hot: 'spice_pouch', smoky: 'smoke_hook', fresh: 'fresh_basket', fancy: 'fancy_ribbon', cheap: 'cheap_ledger' };
+  for (const [tag, relic] of Object.entries(tagRelics)) if (tags.includes(tag) && hasRelic(run, relic)) dealt += 3;
+  if (cardId === 'herbal_soup') {
+    for (const c of battle.customers) { c.patience += 1; c.maxPatience += 1; }
+    log(battle, 'Herbal soup restores the whole queue: everyone +1 patience.');
+  }
   cust.filled += dealt;
   cust.mood = matched ? 'delighted' : 'pleased';
   events.push({ kind: 'serve', cust: custIdx, dealt, matched });
@@ -389,7 +411,7 @@ function customerSatisfied(run, battle, custIdx) {
   }
   let tip = cust.matched ? Math.ceil(cust.pay * 0.3) : 0;
   if (hasRelic(run, 'gold_chopsticks')) tip = Math.ceil(tip * 1.5);
-  let pay = cust.pay + tip + (battle.powers.neonsign ? 3 : 0);
+  let pay = cust.pay + tip + (battle.powers.neonsign ? 3 : 0) + (hasRelic(run, 'tip_jar') ? 4 : 0);
   if (battle.event && battle.event.id === 'influencer') pay *= 2;
   run.gold += pay;
   battle.goldEarned += pay;
@@ -479,12 +501,15 @@ export function playCard(run, battle, handIdx, target) {
       const preview = fusionPreview(run, battle, target.idx);
       if (preview) log(battle, `Fusion ready: ${preview.name} (serve ${preview.serve}). Click the pot to cook for 1 Flame.`);
     } else if (def.kind === 'seasoning') {
-      const bonus = { chilioil: 3, glaze: 3, fivespice: 4, pickled: 2, soy: 2, mint: 2, chilcrisp: 5 }[inst.id] + (inst.up ? 2 : 0);
+      const bonus = (def.potBonus ?? { chilioil: 3, glaze: 3, fivespice: 4, pickled: 2, soy: 2, mint: 2, chilcrisp: 5 }[inst.id] ?? 0) + (inst.up ? 2 : 0);
       pot.bonus += bonus;
       for (const t of def.tags || []) if (!pot.tags.includes(t)) pot.tags.push(t);
       if (inst.id === 'pickled') fermentHand(run, battle, 0);
       if (inst.id === 'soy') drawCards(run, battle, rng, 1);
       if (inst.id === 'mint') run.fresh = Math.min(run.maxFresh, run.fresh + 1);
+      if (def.draw) drawCards(run, battle, rng, def.draw);
+      if (def.ferment) fermentHand(run, battle, def.ferment - 1);
+      if (def.fresh) run.fresh = Math.min(run.maxFresh, run.fresh + def.fresh);
       battle.discard.push(inst);
       log(battle, `${def.name} seasons the ${LANES[target.idx].name} pot (+${bonus}).`);
       events.push({ kind: 'season', pot: target.idx });
@@ -515,6 +540,7 @@ export function playCard(run, battle, handIdx, target) {
   spend();
   if (def.kind === 'equipment') {
     battle.powers[inst.id] = true;
+    if (inst.id === 'stools') for (const c of battle.customers) { c.patience += 1; c.maxPatience += 1; }
     battle.exhaust.push(inst);
     log(battle, `${def.name} installed. ${def.text}`);
     events.push({ kind: 'power', id: inst.id });
@@ -523,6 +549,19 @@ export function playCard(run, battle, handIdx, target) {
     if (inst.id === 'charcoal') { battle.flame += 2; for (const p of battle.pots) p.heat += 1; }
     if (inst.id === 'simmer') { drawCards(run, battle, rng, 2); fermentHand(run, battle, 0); }
     if (inst.id === 'blueflame') { battle.flame += 3; drawCards(run, battle, rng, 2); }
+    if (def.flame) battle.flame += def.flame;
+    if (def.draw) drawCards(run, battle, rng, def.draw);
+    if (def.heatAll) for (const p of battle.pots) p.heat += def.heatAll;
+    if (def.combo) {
+      battle.combo = (battle.combo || 0) + def.combo;
+      battle.comboBest = Math.max(battle.comboBest || 0, battle.combo);
+      if (battle.combo % 3 === 0) {
+        battle.combosLit = (battle.combosLit || 0) + 1;
+        battle.flame += 1 + (battle.powers.dawn_bell ? 1 : 0);
+        drawCards(run, battle, rng, 1);
+        events.push({ kind: 'comboBurst', combo: battle.combo, gold: 0 });
+      } else events.push({ kind: 'combo', combo: battle.combo, cust: 0 });
+    }
     battle.discard.push(inst);
     log(battle, `${def.name}. Flame now ${battle.flame}.`);
     events.push({ kind: 'fire', id: inst.id });
