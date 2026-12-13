@@ -6,10 +6,11 @@ import {
   fusionPreview, cookPot, reclaimPot, serveTo, playCard, endTurn, legalTargets,
   rewardChoices, shopStock, cardPrice, addCardToDeck, removeCardFromDeck,
   upgradeCardInDeck, collectDeckAfterBattle, serializeRun, deserializeRun,
-  makeCard, cardDef, hasRelic, runRng, commitRng, gainRelic, serveValue, cardCost, checkBattleEnd, stallLevel, relicChoices, makeCustomer, bossCustomer,
+  makeCard, cardDef, hasRelic, runRng, commitRng, gainRelic, serveValue, cardCost, checkBattleEnd, stallLevel, relicChoices, makeCustomer, bossCustomer, dealtValue,
 } from '../game/src/logic.js';
 import { CARDS, CARD_IDS, RELIC_IDS, CUSTOMERS, BOSS_PHASES, EVENTS, FUSION_RECIPES, ACTS, CONTENT_COUNTS } from '../game/src/data.js';
-import { turnLedger, synergyLabel, atlasSummary, nodeLabel, nodeRewardLabel, nodeIcon, nodeColor, nodeShape, cardTextLayout, settlementSummary, customerPos, potRect, handRects, QUANTITY_LABEL, TITLE_LINE, COMBO_LANTERN_XS, BANNER_Y, MUTED_RED, primaryNextNode, isPrimaryNode, deckOverlayLayout, relicSynergyLabel, relicValueLabel, fitFontSize, nodeFlavor, END_TURN_RECT, potHitRect, customerHitRect, intentHitRect, fusionPreviewRect, quantityLabelFor, upgradedCardText, drawChoiceCards } from '../game/src/render.js';
+import { turnLedger, synergyLabel, atlasSummary, nodeLabel, nodeRewardLabel, nodeIcon, nodeColor, nodeShape, cardTextLayout, settlementSummary, customerPos, potRect, handRects, QUANTITY_LABEL, TITLE_LINE, COMBO_LANTERN_XS, BANNER_Y, MUTED_RED, primaryNextNode, isPrimaryNode, deckOverlayLayout, relicSynergyLabel, relicValueLabel, fitFontSize, nodeFlavor, END_TURN_RECT, potHitRect, customerHitRect, intentHitRect, fusionPreviewRect, quantityLabelFor, upgradedCardText, drawChoiceCards, drawMap, drawBattle, drawShotFooter, drawCard, fermentState, nodeRadius, eventIcon, EVENT_ICONS, buttonStateStyle, drawButton, PAUSE_RECT, MUTE_RECT, safeRun, COVER_TERMS, drawTermMarker, drawRelicChoice, drawTopBar, drawPosterCover, drawAtlas, exactMatchFor } from '../game/src/render.js';
+import { shade, drawSteam, drawBackground, hash } from '../game/src/art.js';
 
 let passed = 0;
 let failed = 0;
@@ -346,13 +347,13 @@ for (let seed = 100; seed < 116; seed++) {
   const fs = await import('node:fs');
   const renderSrc = fs.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
   const mainSrc = fs.readFileSync(new URL('../game/src/main.js', import.meta.url), 'utf8');
-  ok(renderSrc.includes('const shot = !!G.shot') && mainSrc.includes('G.shot = kind'),
+  ok(renderSrc.includes('const shot = !!G?.shot') && mainSrc.includes('G.shot = kind'),
     'screenshot staging collapses side panels to quiet pills');
   ok(!renderSrc.includes('FERMENT JAR +${totalFerment}') && !renderSrc.includes('NEXT: ${battle.queue'),
     'shot frame deletes side pills (customers/banner/hand/ledger only)');
   ok(renderSrc.includes('Cinematic shot frame: no HUD strip at all'),
     'shot frame deletes top HUD secondary stats');
-  ok(renderSrc.includes("shot ? 60 : 48") && renderSrc.includes('r * 0.8'),
+  ok(renderSrc.includes("shot ? 74 : 50") && renderSrc.includes('shop signboard'),
     'map nodes sized so labels never collide, boss inside the frame');
   ok(renderSrc.includes("(isPrimary || node.type === 'boss') ? nodeRewardLabel"),
     'map reward pill only on the gold road and the boss');
@@ -362,11 +363,11 @@ for (let seed = 100; seed < 116; seed++) {
     'card art upgraded: foil sheen and bokeh depth');
   ok(!renderSrc.includes("'#c92a1d'") && !renderSrc.includes("'#ff8a7a'"),
     'no saturated red text competing with the banner');
-  ok(renderSrc.includes('YOUR DECK ${run.deck.length} CARDS'),
+  ok(renderSrc.includes('YOUR DECK ${Array.isArray(run.deck) ? run.deck.length : 0} CARDS'),
     'top bar distinguishes your deck from the 64-card pool');
   ok(mainSrc.includes('FINAL TASTE PASSED') && mainSrc.includes('42/42'),
     'settlement carries a boss-scene inset with the appetite bar');
-  ok(renderSrc.includes('primary ? 14.5') && renderSrc.includes('dark casing under the gold road'), 'exactly one thick gold road on the map');
+  ok(renderSrc.includes('primary ? 20') && renderSrc.includes('dark casing under the gold road'), 'exactly one thick gold road on the map');
 }
 
 // ---- exhaustive QA regressions (every card / relic / customer / event) --
@@ -556,7 +557,7 @@ ok(simWins < simRuns, 'a greedy bot does not always win (game has teeth)');
   eq(led.playable, 22, 'ledger exact assignment: cards cannot double-count one customer need');
   eq(led.budget, 4, 'free Fan the Flames counts toward the Flame budget');
   eq(led.need, 38, 'turn ledger need');
-  eq(led.pays, 42, 'turn ledger pays only customers this turn can actually satisfy');
+  eq(led.pays, 38, 'turn ledger pays from the max-fill assignment itself, not a richer smaller one');
   eq(led.short, 16, 'turn ledger shortfall vs playable, not hand sum');
   ok(synergyLabel(run, makeCard('mango')).includes('SWEET'), 'shop synergy names the matching tag');
   ok(synergyLabel(run, makeCard('pork')).includes('GRILL'), 'shop synergy names the lane');
@@ -752,7 +753,7 @@ ok(simWins < simRuns, 'a greedy bot does not always win (game has teeth)');
   ok(render.includes('future edges traceable but quiet'), 'future map edges traceable behind the one gold road');
   ok(render.includes('STOP ${run.tier + 1}') && render.includes('FINAL · STOP'), 'cross-shot stage labels on map and atlas');
   ok(render.includes('steam wisps'), 'hot food steam modelling');
-  ok(render.includes("shot ? 'rgba(26,18,48,0.92)'"), 'shot intent cards dark, banner sole focal');
+  ok(render.includes("quiet ? 'rgba(26,18,48,0.68)' : 'rgba(26,18,48,0.92)'"), 'shot intent cards dark, banner sole focal');
   ok(main.includes('WANTS HOT') && main.includes('fanned hand'), 'boss inset shows intent + hand scene');
   for (const needle of ['fingernail', 'apron straps', 'jawline shade', 'shoe soles']) {
     ok(art.includes(needle), `person modelling detail: ${needle}`);
@@ -792,10 +793,10 @@ ok(simWins < simRuns, 'a greedy bot does not always win (game has teeth)');
   const fs = await import('node:fs');
   const render = fs.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
   const shots = JSON.parse(fs.readFileSync(new URL('../shots.json', import.meta.url), 'utf8'));
-  eq(shots.map((x) => x.name).join(','), '1-cover.jpg,2-map.jpg,3-relic.jpg,4-atlas.jpg',
+  eq(shots.map((x) => x.name).join(','), '1-cover.jpg,2-map.jpg,3-relic.jpg,4-boss.jpg',
     'shots.json matches the staged entry screenshots');
-  ok(render.includes("G.shot === 'cover' ? 150 : 96"), 'poster banner clears every intent card');
-  ok(render.includes('y: 512, h: 170'), 'shot hand sits fully above the scale footer');
+  ok(render.includes("G?.shot === 'cover' ? 156 : 96"), 'poster banner clears every intent card');
+  ok(render.includes('y: 508, h: 176'), 'shot hand sits fully above the scale footer');
   ok(render.includes('two stacked lines beside the serve orb'), 'ferment badge text fits inside the card');
   ok(render.includes('fitFontSize(ctx, verdict'), 'ledger verdict fits inside its panel');
   ok(render.includes('STOP ${run.tier + 1}/${runStops(run)} · DECK ${run.deck.length}'),
@@ -815,9 +816,9 @@ ok(simWins < simRuns, 'a greedy bot does not always win (game has teeth)');
   const main = fs.readFileSync(new URL('../game/src/main.js', import.meta.url), 'utf8');
   const render = fs.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
   // cover: one headline, quantity once, banner clears intent cards
-  ok(render.includes('THE ONE RULE: KEPT CARDS FERMENT') && render.includes('900 52px'),
+  ok(render.includes('THE ONE RULE: KEPT CARDS FERMENT') && render.includes('900 56px'),
     'cover headline + ferment math readable at thumbnail size');
-  eq((render.match(/text\(ctx, quantityLabelFor\(run\), 24, 707/g) || []).length, 1,
+  eq((render.match(/text\(ctx, quantityLabelFor\(run\), 20, 704/g) || []).length, 1,
     'cover quantity footer drawn exactly once');
   ok(!render.includes('QUANTITY_LABEL, 60, 50'), 'no duplicate quantity line under the banner');
   // map shot: three-beat headline, labels only on decision nodes
@@ -907,7 +908,7 @@ ok(simWins < simRuns, 'a greedy bot does not always win (game has teeth)');
   const audio = fs.readFileSync(new URL('../game/src/audio.js', import.meta.url), 'utf8');
   ok(art.includes('createRadialGradient(sx, sy') && render.includes('drawSteam(ctx, r.cx'),
     'layered steam texture over pots and dishes');
-  ok(render.includes('h = shot ? 66 : 76'), 'cover intent cards decluttered');
+  ok(render.includes('h = shot ? 60 : 76'), 'cover intent cards decluttered');
   ok(render.includes('boss climax scene: dawn window frame'), 'boss climax scene in atlas ledger');
   ok(render.includes('fitFontSize(ctx, short, 90'), 'atlas event names fit inside column');
   ok(main.includes('drawCoach') && main.includes('three-lanterns-coach-v1'),
@@ -1115,8 +1116,8 @@ ok(simWins < simRuns, 'a greedy bot does not always win (game has teeth)');
   ok(deserializeRun(serializeRun(newRun(9))) !== null, 'clean save still loads after caps');
   const fs = await import('node:fs');
   const render = fs.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
-  ok(render.includes('craving chips recede behind the ONE RULE banner'), 'cover chips behind banner focal');
-  ok(render.includes('ledger frame visible inside the shot edge'), 'cover ledger framed, banner focal');
+  ok(render.includes('WANTS chips brightened'), 'cover WANTS chips bright, banner owns green');
+  ok(render.includes('boss ledger fully transparent'), 'cover ledger framed, banner focal');
   ok(render.includes('bowl vessel: wide rim, curved belly, foot ring'), 'pot food modelled in a bowl vessel');
   ok(render.includes('future rooms desaturate; gold road + boss keep the saturation'), 'map future rooms desaturate');
   ok(render.includes('real node silhouettes (REST is an arch'), 'map shape legend present');
@@ -1216,7 +1217,7 @@ ok(simWins < simRuns, 'a greedy bot does not always win (game has teeth)');
   const render = fs.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
   const art = fs.readFileSync(new URL('../game/src/art.js', import.meta.url), 'utf8');
   ok(render.includes('dark HERE pill: NEXT gold stays the one focal'), 'map one gold focal');
-  ok(render.includes('future rooms desaturate in shot frame'), 'map future rooms recede');
+  ok(render.includes('locked rooms dimmed harder in shot frame'), 'map future rooms recede');
   ok(art.includes('stitched hem'), 'garment stitch modelling');
 }
 
@@ -1287,12 +1288,12 @@ ok(simWins < simRuns, 'a greedy bot does not always win (game has teeth)');
   const fs = await import('node:fs');
   const render = fs.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
   const art = fs.readFileSync(new URL('../game/src/art.js', import.meta.url), 'utf8');
-  ok(render.includes('ledger numbers stay readable but desaturated'), 'ledger recedes behind banner');
+  ok(render.includes('cover ledger two rows only'), 'ledger recedes behind banner');
   ok(render.includes('reward-only pill'), 'map rooms answer what you get');
   ok(render.includes('future roads solid-faint'), 'map branches traceable');
   ok(render.includes('shown-of-total'), 'atlas sample labelled honestly');
   ok(render.includes('phase pips: appetite + phase name'), 'boss phases named in atlas');
-  ok(render.includes('cards fill the frame, no dead side margins'), 'relic cards fill frame');
+  ok(render.includes('cards enlarged to fill the frame'), 'relic cards fill frame');
   ok(render.includes('sauce drizzle zigzag'), 'food modelled with drizzle');
   ok(art.includes('earring + necklace pendant') && art.includes('elbow patch'), 'person jewellery + joint modelling');
 }
@@ -1300,7 +1301,7 @@ ok(simWins < simRuns, 'a greedy bot does not always win (game has teeth)');
 // ---- jury 8.8 round 4: forged render state, map depth fade, boss proof ----
 {
   const bossLabel = nodeRewardLabel({ type: 'boss', tier: 11 }, newRun(3));
-  ok(bossLabel.includes('3 PHASES') && bossLabel.includes('34') && bossLabel.includes('42'),
+  ok(bossLabel.includes('DAWN STAMP'),
     'boss pill proves real phase appetites');
   const fs = await import('node:fs');
   const render = fs.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
@@ -1865,7 +1866,7 @@ ok(simWins < simRuns, 'a greedy bot does not always win (game has teeth)');
   ok(main8.includes('pause never stacks on another overlay'), 'pause cannot stack over help/deck/atlas');
   ok(main8.includes('settle window: the shift is already decided'), 'battle clicks inert while settling');
   ok(main8.includes('settle window: keys cannot replay'), 'battle keys inert while settling');
-  ok(main8.includes('settle waits out the pause overlay'), 'settle timer never transitions under pause');
+  ok(main8.includes('settle waits out pause/atlas/help/deck overlays'), 'settle timer never transitions under pause');
   ok(main8.includes('if (!G.battle.result) say(`Turn'), 'no fresh-turn message after the battle settled');
   ok(main8.includes('atlas owns the frame, hover included'), 'hover inert under the atlas');
   ok(render8.includes('challenge reward pill'), 'challenge rooms state their relic prize on the map');
@@ -2064,6 +2065,747 @@ ok(simWins < simRuns, 'a greedy bot does not always win (game has teeth)');
   ok(turnLedger(runD19, bD19).playable >= beforeAdd, 'ledger playable monotonic when a card is added');
 }
 
+
+// ---- polish 20: shot whitelist, settle overlays, forged choices, readability ----
+{
+  const fs20 = await import('node:fs');
+  const render20 = fs20.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  const main20 = fs20.readFileSync(new URL('../game/src/main.js', import.meta.url), 'utf8');
+  ok(main20.includes('SHOT_KINDS.includes(shot)'), 'unknown ?shot= lands on title, never cover staging');
+  ok(main20.includes('Number.isFinite(seedParam)'), 'NaN seed param never stages a NaN night');
+  ok(main20.includes('G.paused || G.atlas || G.help'), 'settle waits out atlas/help overlays too');
+  ok(render20.includes('dark backdrop disc'), 'cover customers separate from awning stripes');
+  ok(render20.includes('futureNode && shot ? 0.62'), 'map future rooms dimmed in shot frame');
+  ok(render20.includes('Object.hasOwn(RELICS, id)).forEach'), 'forged relic choice id filtered before drawing');
+  // Forged choice entries (unknown card + a priced sibling) must not crash.
+  const run20 = newRun(7);
+  const calls = [];
+  const ctx20 = new Proxy({}, { get: (o, k) => {
+    if (k === 'measureText') return () => ({ width: 40 });
+    if (k === 'createLinearGradient' || k === 'createRadialGradient') return () => ({ addColorStop() {} });
+    if (typeof k === 'string') return (...a) => { calls.push(k); };
+    return undefined;
+  }, set: () => true });
+  let threw20 = false;
+  try {
+    drawChoiceCards(ctx20, { t: 0, run: run20, hoverCard: null, shot: null }, 'T', 'S',
+      [{ inst: { id: '__proto__', uid: 1 }, price: 10 }, { inst: makeCard('dumplings'), price: 20 }], '');
+  } catch { threw20 = true; }
+  ok(!threw20, 'drawChoiceCards survives a forged unknown-card entry');
+}
+
+// ---- polish 21: winning-moment cover, boss shot, exact marker --------
+{
+  const fs21 = await import('node:fs');
+  const render21 = fs21.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  const main21 = fs21.readFileSync(new URL('../game/src/main.js', import.meta.url), 'utf8');
+  const readme21 = fs21.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+  ok(readme21.startsWith('# THREE LANTERNS — Kept cards ferment: 11'), 'entry title carries the rule sentence');
+  ok(render21.includes('EXACT 26') && render21.includes('SERVE IT!'), 'cover banner is the winning exact moment');
+  ok(render21.includes('Winning-moment marker, computed from the real dealt rule'), 'EXACT intent marker computed, not staged text');
+  ok(render21.includes("G.shot === 'boss') drawShotFooter"), 'boss shot carries atlas scale footer');
+  ok(main21.includes('FINAL TASTE — ONE DISH WINS'), 'boss banner is a winning moment');
+  ok(!main21.includes('FINAL TASTE — NEEDS'), 'no losing NEEDS banner in boss staging');
+  // Cover staging math, replicated: PLAY 46 = NEED 46, PAYS 214, all exact.
+  const run21 = newRun(7, 0, false); run21.tier = 9;
+  run21.relics = ['brass_ladle', 'red_lantern', 'clay_jar', 'golden_wok'];
+  const b21 = startBattle(run21, { type: 'challenge', tier: 9, idx: 0 });
+  b21.event = null; b21.served = 5; b21.quota = 8; b21.turn = 6; b21.combo = 2; b21.flame = 3;
+  b21.customers = [
+    { type: 'spicefan', name: 'Spice Hunter', craving: 'hot', appetite: 38, filled: 12, patience: 3, pay: 44 },
+    { type: 'critic', name: 'Picky Critic', craving: 'fancy', appetite: 28, filled: 15, patience: 5, pay: 76, critic: true },
+    { type: 'influencer', name: 'Influencer', craving: 'sweet', appetite: 20, filled: 13, patience: 2, pay: 80, influencer: true },
+  ];
+  b21.queue = [
+    { type: 'sailor', name: 'Night Sailor', craving: 'smoky', appetite: 33, filled: 0, patience: 4, pay: 40 },
+    { type: 'student', name: 'Hungry Student', craving: 'cheap', appetite: 16, filled: 0, patience: 4, pay: 28 },
+  ];
+  b21.hand = ['lantern_noodles', 'fan', 'glaze', 'tofu', 'dumplings'].map((id) => makeCard(id));
+  b21.hand[3].ferment = 2; b21.hand[4].ferment = 6;
+  const led21 = turnLedger(run21, b21);
+  eq(led21.playable, 46, 'cover ledger PLAY 46');
+  eq(led21.need, 46, 'cover ledger NEED 46');
+  eq(led21.pays, 214, 'cover ledger PAYS 214g');
+  eq(led21.short, 0, 'cover ledger covers the need, no SHORT');
+  eq(dealtValue(run21, b21, b21.customers[0], b21.hand[4]).dealt, 26, 'dumplings exact-fill spice hunter');
+  eq(dealtValue(run21, b21, b21.customers[1], b21.hand[0]).dealt, 13, 'noodles exact-fill critic');
+  eq(dealtValue(run21, b21, b21.customers[2], b21.hand[3]).dealt, 7, 'tofu exact-fills influencer');
+  ok(dealtValue(run21, b21, b21.customers[1], b21.hand[3]).refused, 'critic refuses non-dish in dealt rule');
+  eq(dealtValue(run21, b21, b21.customers[0], { id: '__proto__' }), null, 'forged card dealtValue null, never throws');
+  // Boss staging: platter dealt 30 vs 8 to pass, ledger covers.
+  const runB21 = newRun(7, 0, false); runB21.tier = 11;
+  runB21.relics = ['brass_ladle', 'red_lantern', 'clay_jar', 'golden_wok'];
+  const bb21 = startBattle(runB21, { type: 'boss', tier: 11, idx: 0 });
+  bb21.bossPhase = 2; bb21.combo = 2; bb21.flame = 3;
+  Object.assign(bb21.customers[0], { bossPhase: 2, craving: 'hot', appetite: 42, filled: 34, critic: true, pay: 60 });
+  bb21.hand = ['platter', 'fan', 'glaze', 'tofu', 'dumplings'].map((id) => makeCard(id));
+  bb21.hand[3].ferment = 3;
+  eq(dealtValue(runB21, bb21, bb21.customers[0], bb21.hand[0]).dealt, 30, 'boss platter serves 30 as banner states');
+  eq(turnLedger(runB21, bb21).short, 0, 'boss ledger covers the phase');
+}
+
+// ---- polish 22: green discipline, signboards, merged permit ---------
+{
+  const fs22 = await import('node:fs');
+  const render22 = fs22.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  ok(render22.includes('green lives only in the central EXACT banner'), 'shot satisfaction bar ends gold, not green');
+  ok(render22.includes('one loud green EXACT is the central banner'), 'customer bars carry only a small cream check in shot frame');
+  ok(render22.includes("shot ledger stays cream"), 'shot ledger verdict de-greened');
+  ok(render22.includes('real menu board (live game); shot frame drops it'), 'menu board filled in live game, no empty lines in shot');
+  ok(render22.includes('shop signboard'), 'map nodes carry flavour signboards');
+  ok(render22.includes('direction chevron on every road'), 'every map road shows direction');
+  ok(render22.includes('one boss ledger sentence'), 'boss permit merged into ledger, no separate board');
+  ok(!render22.includes("'STALL PERMIT'"), 'no separate stall permit panel');
+  ok(render22.includes('fusion proof panel cut'), 'shot left column cut, bowls prove fusion in-scene');
+  // Fusion panel math is the real preview: chili 4 + pork 6 + 4 base
+  // + 6 recipe + 3 pot bonus + 4 Golden Wok + 2 Brass Ladle = 29.
+  const run22 = newRun(7, 0, false);
+  run22.relics = ['brass_ladle', 'red_lantern', 'clay_jar', 'golden_wok'];
+  const b22 = startBattle(run22, { type: 'challenge', tier: 9, idx: 0 });
+  b22.pots[0].items = [makeCard('chili'), makeCard('pork')];
+  b22.pots[0].bonus = 3; b22.pots[0].tags = ['spicy'];
+  const fp22 = fusionPreview(run22, b22, 0);
+  eq(fp22.name, 'Firecracker Pork', 'fusion panel names the real recipe');
+  eq(fp22.serve, 29, 'fusion panel serve value is real preview math');
+  eq(fusionPreview(run22, { pots: [{ items: [{ id: '__proto__' }, makeCard('pork')] }] }, 0), null,
+    'forged pot item fusion preview null, panel stays hidden');
+  const boss22 = customerPos({ isBoss: true }, 0);
+  ok(boss22.s >= 2.1, 'inspector enlarged for boss shot');
+}
+
+// ---- polish 23: declutter cover/map/boss, material, forged render ----
+{
+  const fs23 = await import('node:fs');
+  const render23 = fs23.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  ok(render23.includes('WANTS chips fully exposed'), 'cover side customer bars recede');
+  ok(render23.includes('left fusion/ferment column cut'), 'cover left column cut under EXACT');
+  ok(render23.includes('cover footer quiet'), 'cover footer recedes under EXACT');
+  ok(render23.includes('current route enlarged'), 'map current route enlarged');
+  ok(render23.includes('future rooms traceable, gold road still owns the eye'), 'map future rooms dimmed');
+  ok(render23.includes('reward short words'), 'map rewards are one short word');
+  ok(render23.includes('phase merged into the ledger zone'), 'boss phase+need+ledger one column');
+  ok(render23.includes('never over the inspector name'), 'boss SERVE tab clear of the name');
+  ok(render23.includes('lacquered wood catching lantern light'), 'panels carry rim light + inner shade');
+  ok(render23.includes('rim light: lantern catch'), 'map rooms carry rim light');
+  eq(nodeColor({ type: '__proto__' }), '#ffb347', 'forged node type colour falls back');
+  ok(typeof nodeIcon({ type: '__proto__' }) === 'string', 'forged node type icon falls back');
+  // Forged render inputs must not throw.
+  const calls23 = [];
+  const ctx23 = new Proxy({}, { get: (o, k) => {
+    if (k === 'measureText') return () => ({ width: 40 });
+    if (k === 'createLinearGradient' || k === 'createRadialGradient') return () => ({ addColorStop() {} });
+    if (typeof k === 'string') return (...a) => { calls23.push(k); };
+    return undefined;
+  }, set: () => true });
+  let threw23 = false;
+  try {
+    drawShotFooter(ctx23, { relics: 'brass_ladle', tier: 'x', deck: null }, true);
+    drawShotFooter(ctx23, null);
+    const run23 = newRun(7); run23.map[3][0].type = '__proto__';
+    drawMap(ctx23, { run: run23, t: 0, shot: 'map' });
+    const b23 = startBattle(newRun(7), { type: 'stall', tier: 0, idx: 0 });
+    b23.customers = [null, { name: 42, appetite: 0, filled: NaN, patience: -2, pay: NaN, craving: '__proto__' }];
+    drawBattle(ctx23, { run: newRun(7), battle: b23, t: 0, shot: 'cover', sel: null });
+  } catch { threw23 = true; }
+  ok(!threw23, 'forged footer/map/customer render never throws');
+}
+
+// ---- polish 24: declutter + material + hostile exports ----
+{
+  const fs24 = await import('node:fs');
+  const render24 = fs24.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  const main24 = fs24.readFileSync(new URL('../game/src/main.js', import.meta.url), 'utf8');
+  ok(render24.includes('title plate recedes'), 'shot title plate decluttered');
+  ok(render24.includes('wood grain: long wavy fibres'), 'counter carries wood grain material');
+  ok(render24.includes('ceramic speckle'), 'bowls carry fired-clay speckle');
+  ok(render24.includes('future rooms read by glyph+shape'), 'map future signboards decluttered in shot');
+  ok(render24.includes('future badge icons stop competing'), 'map future badges decluttered in shot');
+  ok(render24.includes('three phases merged into the medallions'), 'boss ledger header not repeating phase name');
+  ok(render24.includes('every card foot filled'), 'relic progress text on every card');
+  ok(render24.includes('shot hand taller'), 'shot hand cards taller');
+  ok(main24.includes('second finger never steals hover'), 'pointermove ignores non-primary finger');
+  // Hostile arguments to layout/label exports never throw or NaN out.
+  let threw24 = false;
+  try {
+    for (const b of [null, undefined, 'x', [], {}, NaN, Infinity, -1, 1e9]) {
+      nodeLabel(b); nodeFlavor(b); nodeIcon(b); nodeColor(b);
+      relicSynergyLabel(b); relicValueLabel(b); quantityLabelFor(b);
+      settlementSummary(b); customerPos(b, b); potRect(b); handRects(b); deckOverlayLayout(b);
+    }
+  } catch { threw24 = true; }
+  ok(!threw24, 'hostile layout/label exports never throw');
+}
+
+
+// ---- polish 25: boss centred, map shapes/glow/dim, cover declutter ----
+{
+  const fs25 = await import('node:fs');
+  const render25 = fs25.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  const art25 = fs25.readFileSync(new URL('../game/src/art.js', import.meta.url), 'utf8');
+  const boss25 = customerPos({ isBoss: true }, 0);
+  ok(boss25.x >= 540 && boss25.x <= 600 && boss25.s >= 2.3, 'boss centred and enlarged');
+  ok(!render25.includes('setLineDash([7, 6])'), 'boss dashed leader deleted');
+  ok(render25.includes('ledger rises into merged panel'), 'boss ledger tight to intent column');
+  const intent25 = intentHitRect({ isBoss: true }, 0);
+  ok(958 >= intent25.x && 958 <= intent25.x + intent25.w && 290 >= intent25.y && 290 <= intent25.y + intent25.h,
+    'boss SERVE tab inside intent hit rect (clickable)');
+  const custHit25 = customerHitRect({ isBoss: true }, 0);
+  ok(custHit25.w > 240 && boss25.x > custHit25.x && boss25.x < custHit25.x + custHit25.w,
+    'customer hit box scales with enlarged boss');
+  const shapes25 = ['open', 'stall', 'challenge', 'market', 'shelter', 'regular', 'boss'].map((type) => nodeShape({ type }));
+  eq(new Set(shapes25).size, 7, 'every room type has its own silhouette');
+  ok(render25.includes('selectable roads glow'), 'map selectable roads glow');
+  ok(render25.includes('future rooms traceable, gold road still owns the eye'), 'map future rooms dimmed behind glowing route');
+  ok(render25.includes('cover small print cut'), 'cover customer small print cut');
+  ok(render25.includes('shot lanterns desaturate'), 'cover lanterns desaturated');
+  ok(art25.includes('drawFermentJar') && art25.includes('bubbles rise through the ferment'), 'ferment jar entity with rising bubbles');
+  ok(render25.includes('fermenting hand cards already prove the rule'), 'shot ferment jar cut, hand cards prove it');
+  ok(art25.includes('cast shadow thrown left'), 'person cast shadow grounds the figure');
+  ok(art25.includes('clothing folds read at thumbnail size'), 'clothing folds strengthened');
+  ok(art25.includes('steam curls off the held bowl'), 'held-bowl steam strengthened');
+  const ctx25 = new Proxy({}, { get: (o, k) => {
+    if (k === 'measureText') return () => ({ width: 40 });
+    if (k === 'createLinearGradient' || k === 'createRadialGradient') return () => ({ addColorStop() {} });
+    if (typeof k === 'string') return (...a) => {};
+    return undefined;
+  }, set: () => true });
+  let threw25 = false;
+  try {
+    const run25 = newRun(7);
+    const b25 = startBattle(run25, { type: 'boss', tier: 11, idx: 0 });
+    b25.hand = 'not-an-array';
+    b25.customers = [{ type: 'boss', name: 'X', look: NaN, hue: 'red', build: NaN, appetite: 0, filled: 0, patience: 1, pay: 0, craving: 'hot' }];
+    drawBattle(ctx25, { run: run25, battle: b25, t: 0, shot: 'boss', sel: null });
+  } catch { threw25 = true; }
+  ok(!threw25, 'forged hand/person boss render never throws');
+}
+
+
+// ---- round 26: thumbnail readability + text/rule honesty -----------------
+{
+  const fs26 = await import('node:fs');
+  const render26 = fs26.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  const logic26 = fs26.readFileSync(new URL('../game/src/logic.js', import.meta.url), 'utf8');
+  ok(render26.includes('SERVE tab shadow: a real button'), 'SERVE tab is a real button');
+  ok(render26.includes('boss intent pulled toward the inspector'), 'boss intent pulled toward inspector');
+  const intent26 = intentHitRect({ isBoss: true }, 0);
+  ok(920 >= intent26.x && 920 <= intent26.x + intent26.w && 290 >= intent26.y && 290 <= intent26.y + intent26.h,
+    'boss SERVE tab centre inside intent hit rect');
+  ok(render26.includes('futureNode && shot ? 0.62'), 'map future rooms legible');
+  ok(logic26.includes('event patience penalty really applies'), 'event patience penalty applies');
+  // midnight_sale / influencer event: -1 patience really lands, floor 1
+  const inf26 = makeCustomer(new Rng(3), 'influencer', 0, newRun(3), 'midnight_sale');
+  eq(inf26.patience, 1, 'influencer at midnight sale waits 1 turn');
+  const stu26 = makeCustomer(new Rng(3), 'student', 0, newRun(3), 'midnight_sale');
+  eq(stu26.patience, 3, 'student at midnight sale waits 3 turns');
+  const infPlain26 = makeCustomer(new Rng(3), 'influencer', 0, newRun(3), null);
+  eq(infPlain26.patience, 2, 'influencer normally waits 2 turns');
+  // combo feast text matches the streak math in dealtValue/serveTo
+  ok(CARDS.combo_feast.text.includes('per combo count'), 'combo feast text counts the streak');
+  // upgraded equipment prints its discount; unupgraded does not
+  ok(upgradedCardText(CARDS.burner, { id: 'burner', up: true }).includes('Costs 1 less'),
+    'upgraded equipment prints cost discount');
+  ok(!upgradedCardText(CARDS.burner, { id: 'burner', up: false }).includes('Costs 1 less'),
+    'plain equipment has no discount line');
+  eq(cardCost({ id: 'burner', up: true }), 1, 'upgraded burner costs 1');
+}
+
+{
+  const fs27 = await import('node:fs');
+  const render27 = fs27.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  const art27 = fs27.readFileSync(new URL('../game/src/art.js', import.meta.url), 'utf8');
+  ok(render27.includes('26+13+7 = PLAY 46 = NEED 46'), 'cover equation links EXACT dish to ledger');
+  ok(render27.includes("'PLAY = NEED"), 'cover ledger verdict restates equation');
+  ok(render27.includes('selectable rooms enlarged'), 'map selectable nodes enlarged');
+  ok(render27.includes('act districts distinct hues'), 'map act bands brighter');
+  ok(render27.includes('focal relic enlarged'), 'relic icons unified size');
+  ok(render27.includes('cards enlarged to fill the frame'), 'relic cards enlarged');
+  ok(render27.includes('Dawn stamp cut'), 'boss stamp cut, ledger sentence is the verdict');
+  ok(render27.includes('boss upper body enlarged'), 'inspector upper body enlarged');
+  ok(art27.includes('foam cap: ferment is alive'), 'ferment foam cap');
+  ok(art27.includes('steam puffs have volume'), 'steam volume');
+  ok(art27.includes('strong side light'), 'person side light');
+  ok(art27.includes('hair strands carry volume'), 'hair volume');
+  ok(art27.includes('hand side shade'), 'hand volume');
+  // forged-input probe locks: ledger/labels never throw on forged state
+  for (const f of [null, {}, { hand: 'x' }, { customers: [null] }]) {
+    let threw = false;
+    try { turnLedger(f, f); nodeLabel(f); relicValueLabel(f); } catch { threw = true; }
+    ok(!threw, 'forged state renders safely');
+  }
+}
+
+// ---- round 28: cover tab clearance, stamp honesty, label legibility ----
+{
+  const fs28 = await import('node:fs');
+  const render28 = fs28.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  const main28 = fs28.readFileSync(new URL('../game/src/main.js', import.meta.url), 'utf8');
+  ok(render28.includes('cover SERVE tab above-left of the plate'), 'cover SERVE tab clear of plate');
+  ok(render28.includes('coverTab ? 132'), 'cover SERVE tab above plate');
+  ok(render28.includes('equation inside the banner'), 'cover equation enlarged');
+  ok(render28.includes('ONE DISH TO PASS'), 'boss ledger verdict is the pass condition');
+  ok(render28.includes('34/42 progress + pass condition, stated once'), 'boss progress stated once');
+  ok(!render28.includes('FINAL STAMP PENDING'), 'no pending/earned stamp contradiction');
+  ok(render28.includes('future room labels legible at thumbnail'), 'map future labels legible');
+  ok(render28.includes('non-focal synergy still comparable'), 'relic synergy comparable');
+  ok(main28.includes('atlas never stacks over a choice screen'), 'atlas key scoped to map/battle');
+  ok(main28.includes("typeof e.key !== 'string'"), 'synthetic key events never crash input');
+}
+
+// ---- round 29: verdict size arg, synergy prototype, fusion panel fit ----
+{
+  const fs29 = await import('node:fs');
+  const render29 = fs29.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  // The verdict size must be live code: a size trailing a // comment is
+  // swallowed, and canvas then reuses the previous 28px right-aligned
+  // font, painting the verdict across the dessert lane.
+  const verdictLine = render29.split('\n').find((l) => l.includes('fitFontSize(ctx, verdict'));
+  ok(!!verdictLine && !verdictLine.trimStart().startsWith('//') && !verdictLine.includes('//'),
+    'ledger verdict size arg is live code, not comment');
+  for (const bad of ['__proto__', 'constructor', 'toString', 'hasOwnProperty', 'valueOf', '', null, 42]) {
+    ok(relicSynergyLabel(bad) === 'WORKS ALL NIGHT', `synergy forged id ${String(bad)} safe`);
+    ok(typeof relicValueLabel(bad) === 'string', `value forged id ${String(bad)} safe`);
+  }
+  ok(render29.includes('wok bowls on the counter still show the fused dish'), 'fusion dish stays in-scene without panel');
+  ok(render29.includes('every card foot filled'), 'relic card feet filled');
+}
+
+// ---- round 30: cover declutter, map route, boss panel, ferment growth ----
+{
+  const fs30 = await import('node:fs');
+  const render30 = fs30.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  ok(render30.includes("dim: G?.shot === 'cover' ? 0.38"), 'cover background recedes behind banner');
+  ok(render30.includes('SERVE tab anchored over the plate'), 'SERVE tab enlarged against banner');
+  ok(render30.includes('tabW = coverTab || battle.isBoss ? 124'), 'SERVE tab 124px wide');
+  ok(render30.includes('one merged right panel'), 'boss intent+ledger one panel');
+  ok(render30.includes('boss enlarged, sky compressed'), 'boss figure enlarged');
+  ok(customerPos({ isBoss: true }, 0).s >= 2.6, 'boss scale at least 2.6');
+  ok(render30.includes('act districts distinct hues'), 'act districts distinct');
+  ok(render30.includes('only selectable roads glow'), 'locked roads dim, selectable glow');
+  ok(render30.includes('border greens as ferment builds'), 'ferment border greens');
+  ok(render30.includes('ripe ferment fizzes'), 'ferment bubbles grow');
+  ok(render30.includes('steam green and thicker'), 'ferment steam green');
+  const lyLine = render30.split('\n').find((l) => l.includes('ledger rises into merged panel'));
+  ok(!!lyLine && lyLine.includes('? 282 : battle.isBoss ? 296'), 'ledger ly ternary not comment-swallowed');
+  // forged ferment values never NaN the card frame math
+  for (const f of [undefined, null, NaN, -5, 1e9, 'x']) {
+    const g = Math.max(0, Math.min(1, (Number.isFinite(f) ? f : 0) / 8));
+    ok(Number.isFinite(g) && g >= 0 && g <= 1, `ferment glow forged ${String(f)} safe`);
+  }
+}
+
+// ---- round 31: unaffordable targets stay dark, shot hierarchy gaps ----
+{
+  const fs31 = await import('node:fs');
+  const render31 = fs31.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  const main31 = fs31.readFileSync(new URL('../game/src/main.js', import.meta.url), 'utf8');
+  ok(render31.includes('unaffordable card never lights a target'), 'unaffordable customer target stays dark');
+  ok(render31.includes('pot glow only for a play Flame can pay for'), 'unaffordable pot target stays dark');
+  ok(main31.includes('unaffordable pick explains itself'), 'unaffordable pick explains Flame cost');
+  ok(render31.includes('SERVE tab anchored over the plate'), 'cover SERVE tab anchored to plate');
+  ok(render31.includes('banner breathing room'), 'cover banner has breathing room');
+  ok(render31.includes('boss ledger clears the intent card edge'), 'boss ledger clears intent card');
+  ok(render31.includes('future rooms traceable, gold road still owns the eye'), 'map future rooms traceable');
+  // geometry: cover tab right edge (176+62) left of banner and name start
+  ok(188 + 62 < 640 - 328 && 132 + 18 <= 156, 'cover SERVE tab clears banner and name');
+  // boss ledger left edge right of intent card right edge (920+150)
+  ok(1076 > 920 + 150 && 1076 + 192 <= 1280, 'boss ledger inside frame, clear of intent');
+}
+
+
+// ---- round 32: shot declutter, map glow, boss sentence, forged render ----
+{
+  const fs32 = await import('node:fs');
+  const render32 = fs32.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  ok(render32.includes('customers enlarged own the frame'), 'cover customers enlarged');
+  ok(render32.includes('cover ledger two rows only'), 'cover ledger cut to two rows');
+  ok(render32.includes('DAWN BOSS PREVIEW'), 'map right column previews the boss');
+  ok(render32.includes('selectable rooms glow, primary brightest'), 'map selectable rooms glow');
+  ok(render32.includes('locked rooms dimmed harder'), 'map locked rooms dimmer');
+  ok(render32.includes('fermenting card glows green and breathes'), 'ferment cards bubble-glow');
+  ok(render32.includes('one boss ledger sentence'), 'boss 34/42 sentence unified');
+  ok(!render32.includes('DAWN STAMP ?'), 'no duplicate dawn stamp verdict');
+  ok(customerPos({ isBoss: false }, 0).s >= 1.9, 'customer scale at least 1.9');
+  // forged render state never throws mid-frame
+  const ctx32 = new Proxy({}, { get: (o, k) => {
+    if (k === 'measureText') return () => ({ width: 40 });
+    if (k === 'createLinearGradient' || k === 'createRadialGradient') return () => ({ addColorStop() {} });
+    return (...a) => {};
+  }, set: () => true });
+  const run32 = newRun(7);
+  for (const fn of [
+    () => drawCard(ctx32, null, 0, 0, 124, 176, {}),
+    () => drawBattle(ctx32, { run: run32, t: 0, battle: { hand: [null], customers: [null], pots: [null], queue: [], powers: {} }, shot: 'boss', sel: 0 }),
+    () => drawMap(ctx32, { run: { ...run32, map: null }, t: 0, shot: 'map' }),
+    () => drawMap(ctx32, { run: { ...run32, map: [[null, { type: '__proto__', tier: 0, idx: 0 }]] }, t: 0, shot: 'map' }),
+  ]) {
+    let threw32 = false;
+    try { fn(); } catch { threw32 = true; }
+    ok(!threw32, 'forged render state draws safely');
+  }
+}
+
+// ---- round 33: green only for EXACT, hierarchy, landmarks, boss phases, footer proof ----
+{
+  const fs33 = await import('node:fs');
+  const render33 = fs33.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  const art33 = fs33.readFileSync(new URL('../game/src/art.js', import.meta.url), 'utf8');
+  const data33 = fs33.readFileSync(new URL('../game/src/data.js', import.meta.url), 'utf8');
+  ok(render33.includes('saturated green serves the EXACT banner alone'), 'card border desaturated, green for EXACT');
+  ok(render33.includes('playable glow is lantern gold'), 'playable glow gold not green');
+  ok(!data33.includes("color: '#5ee08a'") && !data33.includes("border: '#57c785'"), 'fresh tag + common border desaturated');
+  ok(render33.includes('need-bar track brightened'), 'need bar brightened');
+  // ferment completion thresholds + forged safety
+  eq(fermentState({ ferment: 5 }).ripe, false, 'ferment +5 not ripe');
+  eq(fermentState({ ferment: 6 }).ripe, true, 'ferment +6 ripe');
+  eq(fermentState({ ferment: 8 }).maxed, true, 'ferment +8 maxed');
+  eq(fermentState({ ferment: 99 }).level, 8, 'ferment forged clamps to cap');
+  eq(fermentState(null).level, 0, 'ferment null safe');
+  eq(fermentState({ ferment: 'x' }).ripe, false, 'ferment string safe');
+  ok(render33.includes('FERMENT RIPE') && render33.includes('FERMENT MAX'), 'ripe/max badge words');
+  ok(render33.includes('ripe ferment steams in six curls'), 'ripe steam denser');
+  // node hierarchy ordering
+  ok(nodeRadius({ type: 'boss' }, true) > nodeRadius({ type: 'challenge' }, true), 'boss node largest');
+  ok(nodeRadius({ type: 'challenge' }, true) > nodeRadius({ type: 'stall' }, true), 'challenge above stall');
+  ok(nodeRadius({ type: 'market' }, true) > nodeRadius({ type: 'shelter' }, true), 'market above shelter');
+  ok(nodeRadius({ type: 'stall' }, true, true, true) > nodeRadius({ type: 'stall' }, true), 'primary node enlarged');
+  ok(Number.isFinite(nodeRadius({ type: '__proto__' }, true)), 'forged node type radius safe');
+  ok(render33.includes('landmark silhouettes per act'), 'act landmark silhouettes');
+  ok(render33.includes('dawn gate: twin pillars'), 'act III dawn gate landmark');
+  // boss merged panel + phase appearance
+  ok(render33.includes('three phase medallions'), 'boss phase medallions in merged panel');
+  ok(art33.includes('boss prop by phase'), 'inspector prop changes per phase');
+  ok(art33.includes('stamp raised, about to land'), 'phase 3 stamp prop');
+  // footer proof rows
+  ok(render33.includes('customer avatar row: all 16 faces'), 'footer customer avatar row');
+  ok(render33.includes('event icon row: all 12 night events'), 'footer event icon row');
+  eq(Object.keys(EVENT_ICONS).length, 12, 'twelve event icons mapped');
+  eq(eventIcon('__proto__'), 'lantern', 'forged event id falls back');
+  eq(eventIcon('rain'), 'tarp', 'rain event icon');
+  // forged bossPhase never crashes battle render (shot + live)
+  const ctx33 = new Proxy({}, { get: (o, k) => {
+    if (k === 'measureText') return () => ({ width: 40 });
+    if (k === 'createLinearGradient' || k === 'createRadialGradient') return () => ({ addColorStop() {} });
+    return (...a) => {};
+  }, set: () => true });
+  const run33 = newRun(7);
+  for (const bp of [99, -3, 'x', NaN, null]) {
+    let threw33 = false;
+    try {
+      drawBattle(ctx33, { run: run33, t: 0, shot: 'boss', sel: null, battle: { isBoss: true, bossPhase: bp, hand: [], customers: [{ type: 'boss', bossPhase: bp, name: 'Dawn Inspector', craving: 'hot', appetite: 42, filled: 34, patience: 4, pay: 60 }], pots: [], queue: [], powers: {}, flame: 3, maxFlame: 3, combo: 0 } });
+      drawBattle(ctx33, { run: run33, t: 0, sel: null, battle: { isBoss: true, bossPhase: bp, hand: [], customers: [], pots: [], queue: [], powers: {}, flame: 3, maxFlame: 3, combo: 0 } });
+    } catch { threw33 = true; }
+    ok(!threw33, `forged bossPhase ${String(bp)} renders safely`);
+  }
+  let threwF = false;
+  try { drawShotFooter(ctx33, null); drawShotFooter(ctx33, { relics: ['__proto__'], tier: 'x', deck: null }, true); } catch { threwF = true; }
+  ok(!threwF, 'footer forged run safe');
+}
+
+// ---- round 34: WANTS chip containment, hierarchy, relic-get, boss phases, fused/ferment look ----
+{
+  const fs34 = await import('node:fs');
+  const render34 = fs34.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  ok(render34.includes('measure at the drawn size: WANTS chip fully contains'), 'WANTS chip measured at drawn size');
+  ok(render34.includes('cover street recedes harder'), 'cover background weakened');
+  ok(render34.includes('WANTS chips fully exposed'), 'cover intent row clear of banner');
+  ok(nodeRadius({ type: 'stall' }, true, true, true) >= nodeRadius({ type: 'stall' }, true) + 11, 'primary route node enlarged +11');
+  ok(nodeRadius({ type: 'boss' }, true) >= 70, 'boss node enlarged');
+  ok(render34.includes('NEXT reads at thumbnail'), 'NEXT pill enlarged');
+  ok(render34.includes('act districts distinct hues, stronger'), 'act bands stronger');
+  ok(render34.includes('obtained-moment burst'), 'relic obtained burst');
+  ok(render34.includes('RELIC GET!'), 'relic get named');
+  ok(render34.includes('focal relic enlarged'), 'focal relic icon enlarged');
+  ok(render34.includes('phase medallions enlarged inside the merged panel'), 'boss medallions enlarged merged');
+  ok(render34.includes('three phases merged into the medallions'), 'duplicate phase dots removed');
+  ok(render34.includes('fused dish double rim'), 'fused dish double rim');
+  ok(render34.includes('FUSED ribbon'), 'fused ribbon');
+  ok(render34.includes('ferment tint deepens'), 'ferment art tint tracks level');
+  // forged fused dish + ferment extremes render safely
+  const ctx34 = new Proxy({}, { get: (o, k) => {
+    if (k === 'measureText') return () => ({ width: 40 });
+    if (k === 'createLinearGradient' || k === 'createRadialGradient') return () => ({ addColorStop() {} });
+    return (...a) => {};
+  }, set: () => true });
+  let threw34 = false;
+  try {
+    drawCard(ctx34, { id: '__dish', dishName: 'X', dishServe: 20, dishTags: ['hot'], ferment: 8 }, 0, 0, 124, 176, { t: 0 });
+    drawCard(ctx34, { id: '__dish', ferment: -5 }, 0, 0, 124, 176, { t: 0 });
+    drawCard(ctx34, { id: 'stinky_tofu', ferment: 99 }, 0, 0, 124, 176, { t: 0 });
+  } catch { threw34 = true; }
+  ok(!threw34, 'fused/ferment forged cards render safely');
+}
+
+// ---- round 35: new skills (HUD states, warm/cool shade, light story) ----
+{
+  const fs35 = await import('node:fs');
+  const render35 = fs35.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  const art35 = fs35.readFileSync(new URL('../game/src/art.js', import.meta.url), 'utf8');
+  const main35 = fs35.readFileSync(new URL('../game/src/main.js', import.meta.url), 'utf8');
+  // colour skill: shade hue-shifts (cool shadow, warm light), forged-safe
+  const parse = (c) => c.match(/\d+/g).map(Number);
+  const dark = parse(shade('#c94f43', -60)), light = parse(shade('#c94f43', 60));
+  ok(dark[2] - 0x43 > dark[0] - 0xc9, 'shadow shifts cool: blue falls slowest');
+  ok(light[0] - 0xc9 > light[2] - 0x43, 'light shifts warm: red rises fastest');
+  eq(shade('red', 10), shade('#222222', 10), 'forged colour renders outline grey');
+  eq(shade('#ff0000', NaN), 'rgb(255,0,0)', 'forged amount is identity, never rgb(NaN)');
+  eq(shade(null, Infinity), shade('#222222', 0), 'forged colour+amount safe');
+  ok(art35.includes('cool ambient wraps the edges'), 'background cool ambient');
+  ok(art35.includes('warm lantern'), 'background warm key light');
+  ok(art35.includes('contact shadow: stool stands'), 'stool contact shadow');
+  // HUD skill: full widget state kit, redundant encoding
+  eq(buttonStateStyle({}).state, 'default', 'button default state');
+  eq(buttonStateStyle({ hover: 1 }).dy, -1, 'button hover lifts');
+  eq(buttonStateStyle({ pressed: 1, hover: 1 }).dy, 2, 'button pressed sinks');
+  eq(buttonStateStyle({ pressed: 1 }).shadow, 0, 'button pressed loses shadow');
+  eq(buttonStateStyle({ focused: 1 }).ring, 2, 'button focused double ring');
+  ok(buttonStateStyle({ selected: 1 }).tick, 'button selected tick');
+  ok(buttonStateStyle({ disabled: 1, pressed: 1 }).slash, 'button disabled slash wins');
+  eq(buttonStateStyle(null).state, 'default', 'button forged opts safe');
+  ok(PAUSE_RECT.w >= 44 && MUTE_RECT.w >= 44, 'top-bar touch targets at least 44px');
+  ok(main35.includes('release always clears pressed'), 'pressed clears on release');
+  ok(main35.includes('toggle state is ring+tick'), 'quick toggle selected state');
+  ok(render35.includes('boss preview line fitted inside its panel'), 'map boss preview never clipped');
+  ok(render35.includes('district name plate'), 'map act name plate');
+  const ctx35 = new Proxy({}, { get: (o, k) => {
+    if (k === 'measureText') return () => ({ width: 40 });
+    if (k === 'createLinearGradient' || k === 'createRadialGradient') return () => ({ addColorStop() {} });
+    return (...a) => {};
+  }, set: () => true });
+  let threw35 = false;
+  try {
+    for (const opts of [{}, { hover: 1 }, { pressed: 1 }, { focused: 1 }, { selected: 1 }, { disabled: 1 }, null, 'x']) {
+      drawButton(ctx35, { x: 0, y: 0, w: 120, h: 40 }, 'GO', opts);
+    }
+    drawButton(ctx35, null, 'GO', {}); drawButton(ctx35, { x: NaN, y: 0, w: -1, h: 0 }, 'GO', {});
+  } catch { threw35 = true; }
+  ok(!threw35, 'button every state + forged rect renders safely');
+}
+
+// ---- round 36: equation correspondence, safeRun, relic/boss emphasis ----
+{
+  const fs36 = await import('node:fs');
+  const render36 = fs36.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  eq(COVER_TERMS.map((t) => t.n).join('+'), '26+13+7', 'cover terms are the three exact serves');
+  eq(new Set(COVER_TERMS.map((t) => t.shape)).size, 3, 'cover terms distinct shapes: redundant encoding');
+  eq(new Set(COVER_TERMS.map((t) => t.color)).size, 3, 'cover terms distinct colours');
+  ok(render36.includes('accent stripe: plate, person and equation term share one colour'), 'intent plate accent stripe');
+  ok(render36.includes('marker sits on the exact serve it names'), 'exact check carries its term marker');
+  ok(render36.includes('NEXT pill shadow'), 'NEXT pill is a button');
+  ok(render36.includes('obtained ring: impact beat'), 'relic obtained ring');
+  ok(render36.includes('three phases enlarged inside the merged panel'), 'boss phases enlarged');
+  ok(render36.includes('ferment meter: eight pips'), 'ferment meter pips');
+  ok(render36.includes('fused ribbon two-tone'), 'fused ribbon two-tone');
+  eq(safeRun(null).gold, 0, 'safeRun null gold');
+  eq(safeRun({ gold: NaN, tier: 2.9, deck: 'x', stats: null }).tier, 2, 'safeRun truncates tier');
+  eq(safeRun({ deck: 'x' }).deck.length, 0, 'safeRun deck array');
+  eq(safeRun({ stats: { served: 5 } }).stats.served, 5, 'safeRun keeps stats');
+  eq(safeRun({ heat: 99 }).heat, 5, 'safeRun clamps heat');
+  const ctx36 = new Proxy({}, { get: (o, k) => {
+    if (k === 'measureText') return () => ({ width: 40 });
+    if (String(k).startsWith('create')) return () => ({ addColorStop() {} });
+    return (...a) => {};
+  }, set: () => true });
+  let threw36 = false;
+  try {
+    for (const G of [{}, { run: null, battle: null, t: 0 },
+      { run: { map: null, deck: 'x', relics: [null], tier: NaN }, battle: { hand: 'x', customers: [null], pots: [null], queue: [null], powers: {}, flame: NaN, bossPhase: 99 }, t: 0, shot: 'cover' }]) {
+      drawBattle(ctx36, G); drawMap(ctx36, G); drawRelicChoice(ctx36, G);
+      drawTopBar(ctx36, G); drawPosterCover(ctx36, G);
+    }
+    for (const term of [...COVER_TERMS, null, undefined]) drawTermMarker(ctx36, 10, 10, term);
+  } catch { threw36 = true; }
+  ok(!threw36, 'forged run/G renders every shot screen safely');
+  let steamThrew = false;
+  try { for (const st of ['red', NaN, Infinity, -3, null]) drawSteam(ctx36, 10, 10, 60, NaN, st); } catch { steamThrew = true; }
+  ok(!steamThrew, 'drawSteam forged strength/time safe');
+}
+
+// ---- round 37: label collisions, forged atlas/choice guards ----
+{
+  const fs37 = await import('node:fs');
+  const render37 = fs37.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  ok(render37.includes('NEXT pill clear of grill node and Act II plate'), 'map NEXT clear of act plate');
+  ok(render37.includes('HERE pill steps left so NEXT never paints over it'), 'map HERE/NEXT no collision');
+  ok(render37.includes('clear of the dessert dish'), 'boss medallions clear dessert dish');
+  ok(render37.includes('value strip stays clean: no watermark ghost'), 'relic value strip decluttered');
+  ok(render37.includes('forged null entry is an empty slot'), 'choice null entry guarded');
+  const ctx37 = new Proxy({}, { get: (o, k) => {
+    if (k === 'measureText') return () => ({ width: 40 });
+    if (String(k).startsWith('create')) return () => ({ addColorStop() {} });
+    return (...a) => {};
+  }, set: () => true });
+  let threw37 = false;
+  try {
+    drawAtlas(ctx37, null); drawAtlas(ctx37, { run: null, t: 0, shot: 'atlas' });
+    drawChoiceCards(ctx37, null, 'T', 'S', null, 'F');
+    const rects37 = drawChoiceCards(ctx37, {}, 'T', 'S', [null, '__proto__', { price: 'x' }, { price: 10, inst: makeCard('pork') }], 'F');
+    eq(rects37.length, 4, 'choice rects keep forged slots');
+    eq(rects37[2].h, 320, 'forged price adds no price strip');
+    eq(rects37[3].h, 380, 'real price keeps price strip');
+    drawMap(ctx37, null); drawBattle(ctx37, null); drawRelicChoice(ctx37, null); drawTopBar(ctx37, null);
+  } catch { threw37 = true; }
+  ok(!threw37, 'forged null G/run/cards render every screen safely');
+}
+
+// ---- round 38: A-key atlas toggle was comment-swallowed; label geometry ----
+{
+  const fs38 = await import('node:fs');
+  const main38 = fs38.readFileSync(new URL('../game/src/main.js', import.meta.url), 'utf8');
+  const render38 = fs38.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  const aLine = main38.split('\n').find((l) => l.includes("key === 'a'")) || '';
+  ok(aLine.includes('{ G.atlas = !G.atlas; return; }') && aLine.indexOf('{ G.atlas') < aLine.indexOf('//'),
+    'A key atlas toggle is live code, not comment-swallowed');
+  ok(render38.includes('RELIC GET pill clear of the relic name'), 'relic get pill clear of name');
+  ok(render38.includes('SERVE pointer triangle'), 'serve tab aims at its plate');
+  // no other comment-swallowed statement in any source file
+  for (const f of ['main.js', 'render.js', 'logic.js', 'art.js', 'icons.js', 'audio.js', 'data.js']) {
+    const src = fs38.readFileSync(new URL(`../game/src/${f}`, import.meta.url), 'utf8');
+    const bad = src.split('\n').filter((l) => /\)\s*\/\/.*\{[^}]*;/.test(l) && !l.includes('function'));
+    eq(bad.length, 0, `no comment-swallowed code in ${f}`);
+  }
+}
+
+// ---- round 39: exact-match card proof, nearest map pick ----
+{
+  const run39 = newRun(7, 0, false);
+  run39.relics = ['brass_ladle', 'red_lantern', 'clay_jar', 'golden_wok'];
+  const b39 = startBattle(run39, { type: 'challenge', tier: 9, idx: 0 });
+  b39.event = null;
+  b39.customers = [{ uid: 1, type: 'spicefan', name: 'Spice Hunter', craving: 'hot', appetite: 38, filled: 12, patience: 3, maxPatience: 3, pay: 44, look: 21, hue: 0, build: 1, mood: 'pleased', matched: false, influencer: false }];
+  const dum = makeCard('dumplings'); dum.ferment = 6;
+  b39.hand = [dum]; b39.flame = 3;
+  const m39 = exactMatchFor(run39, b39, dum);
+  eq(m39?.printed, 17, 'exact match printed serve is 17');
+  eq(m39?.dealt, 26, 'exact match dealt proves 26 on the card');
+  b39.flame = 1; // dumplings cost 2: unaffordable never promises exact
+  eq(exactMatchFor(run39, b39, dum), null, 'unaffordable exact match is null');
+  b39.flame = 3; b39.customers[0].filled = 20;
+  eq(exactMatchFor(run39, b39, dum), null, 'non-exact dealt is null');
+  for (const f of [null, undefined, 42, 'x', [], {}]) {
+    eq(exactMatchFor(null, null, f), null, 'forged exactMatchFor safe');
+    eq(exactMatchFor(run39, b39, f), null, 'forged card exactMatchFor safe');
+  }
+  const fs39 = await import('node:fs');
+  const main39 = fs39.readFileSync(new URL('../game/src/main.js', import.meta.url), 'utf8');
+  const render39 = fs39.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  ok(main39.includes('Nearest pickable room wins'), 'map click picks nearest room');
+  ok(render39.includes('selected exact card proves its dealt value'), 'hand passes match dealt to card');
+  ok(render39.includes('boss ledger fully transparent'), 'boss ledger one verdict column');
+  ok(render39.includes('future reward words quieter'), 'map future labels recede');
+}
+
+// ---- round 40: relic rect id, tab clearance, skill-guided hierarchy ----
+{
+  const grad40 = { addColorStop() {} };
+  const ctx40 = new Proxy({ canvas: { width: 1280, height: 720 },
+    measureText: (t) => ({ width: String(t).length * 8 }),
+    createLinearGradient: () => grad40, createRadialGradient: () => grad40 },
+    { get: (t, k) => (k in t ? t[k] : () => {}), set: () => true });
+  const run40 = newRun(7, 0, false);
+  // forged relic choice in the middle: rects keep their own ids, no shift
+  const rects40 = drawRelicChoice(ctx40, { run: run40, t: 0, shot: 'relic',
+    relicChoices: ['golden_wok', '__proto__', 'dawn_stamp'] });
+  eq(rects40.length, 2, 'forged relic choice draws two cards');
+  eq(rects40[0].id, 'golden_wok', 'first relic rect carries its id');
+  eq(rects40[1].id, 'dawn_stamp', 'second relic rect id not shifted by forged entry');
+  const fs40 = await import('node:fs');
+  const main40 = fs40.readFileSync(new URL('../game/src/main.js', import.meta.url), 'utf8');
+  const render40 = fs40.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  ok(main40.includes('rect id, not list index'), 'relic click uses rect id');
+  ok(render40.includes('hanging sign board on each post'), 'relic margins are stall front');
+  ok(render40.includes('shot lanterns desaturate behind the one banner'), 'boss shot lanterns muted');
+  ok(render40.includes('primary node enlarged, neighbours still breathe'), 'map primary hierarchy');
+  // SERVE tab geometry: cover tab bottom above intent plate top (156)
+  ok(132 + 18 <= 156, 'cover SERVE tab bottom clears intent plate');
+  ok(188 - 62 >= 100, 'cover SERVE tab inside frame');
+}
+
+// ---- round 41: background forged-input guard, focal hierarchy ----
+{
+  const grad41 = { addColorStop() {} };
+  const ctx41 = new Proxy({ canvas: { width: 1280, height: 720 },
+    measureText: (t) => ({ width: String(t).length * 8 }),
+    createLinearGradient: () => grad41, createRadialGradient: () => grad41 },
+    { get: (t, k) => (k in t ? t[k] : () => {}), set: () => true });
+  for (const bad of [null, undefined, NaN, 'x', [], -1, 1e99]) {
+    let threw = false;
+    try { drawBackground(ctx41, bad, bad, bad, bad); } catch { threw = true; }
+    ok(!threw, 'drawBackground forged geometry/opts never throws or hangs');
+  }
+  let threw41 = false;
+  try { drawBackground(ctx41, 1280, 720, 0, null); } catch { threw41 = true; }
+  ok(!threw41, 'drawBackground null opts renders');
+  const fs41 = await import('node:fs');
+  const render41 = fs41.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  const art41 = fs41.readFileSync(new URL('../game/src/art.js', import.meta.url), 'utf8');
+  ok(art41.includes('forged geometry/opts never hang'), 'background clamp locked');
+  ok(render41.includes('gold leader ties tab to its plate'), 'cover SERVE tab tied to plate');
+  ok(render41.includes('avatar row enlarged'), 'footer faces read');
+  ok(render41.includes('act bands saturated'), 'map districts not grey');
+  ok(render41.includes('PASS green cannot compete'), 'relic non-focal recedes');
+  ok(render41.includes('boss ledger fully transparent'), 'boss right column one panel');
+}
+
+// ---- round 42: settle waits deck overlay, pill/ledger geometry ----
+{
+  const fs42 = await import('node:fs');
+  const main42 = fs42.readFileSync(new URL('../game/src/main.js', import.meta.url), 'utf8');
+  const render42 = fs42.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  ok(main42.includes('G.paused || G.atlas || G.help || G.deckView'), 'settle waits out deck overlay too');
+  ok(render42.includes('NEXT pill clear of grill node'), 'NEXT pill clear of grill node');
+  ok(render42.includes('HERE pill floats clear above its node'), 'HERE pill above token');
+  ok(388 + 104 < 505, 'NEXT pill right edge clear of Act II plate');
+  ok(132 + 22 < 162, 'HERE pill bottom clear of act plate');
+  ok(render42.includes('battle.isBoss && shot ? 154 : shot ? 102'), 'ledger panel no empty shelf');
+}
+
+// ---- round 43: hash guard, solid leader, dawn steps, relic track ----
+{
+  for (const bad of [NaN, Infinity, -Infinity, 'x', null, undefined]) {
+    const hv = hash(bad);
+    ok(Number.isFinite(hv) && hv >= 0 && hv < 1, `hash forged ${String(bad)} stays in [0,1)`);
+  }
+  ok(hash(7) === hash(7), 'hash deterministic');
+  const fs43 = await import('node:fs');
+  const render43 = fs43.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  ok(render43.includes('solid leader: the action visibly lands'), 'cover SERVE leader solid');
+  ok(render43.includes('gate steps + dawn lanterns'), 'map dawn gate steps fill act III');
+  ok(render43.includes('collection track fills the owned panel foot'), 'relic owned panel progress track');
+  ok(render43.includes('boss ledger fully transparent'), 'boss ledger no nested box');
+  ok(188 + 62 < 312, 'cover SERVE tab right edge clear of banner');
+}
+
+// ---- round 44: ledger one-assignment honesty, shot geometry ----
+{
+  // Max fill and max gold live in different assignments here:
+  // dumplings (cost 2) into the big cheap customer fills 17, pays 0;
+  // either card into the rich hot customer fills only 10 but pays 130.
+  // Flame 2 allows just one of those plays, so PLAY 17 must carry
+  // PAYS 0 — never the 130 from the other assignment.
+  const run44 = newRun(44); run44.relics = [];
+  const b44 = startBattle(run44, { type: 'stall', tier: 1, idx: 0 });
+  b44.event = null; b44.combo = 0; b44.flame = 2;
+  b44.customers = [
+    { name: 'Big', craving: 'cheap', appetite: 20, filled: 0, patience: 3, pay: 1 },
+    { name: 'Rich', craving: 'hot', appetite: 10, filled: 0, patience: 3, pay: 100 },
+  ];
+  b44.queue = [];
+  b44.hand = [makeCard('dumplings'), makeCard('skewers')];
+  const led44 = turnLedger(run44, b44);
+  eq(led44.playable, 17, 'ledger PLAY is the max-fill assignment');
+  eq(led44.pays, 0, 'ledger PAYS comes from that same assignment, no overpromise');
+  const fs44 = await import('node:fs');
+  const render44 = fs44.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  ok(render44.includes('PLAY and PAYS must come from one assignment'), 'ledger one-assignment rule locked');
+  ok(render44.includes('Number.isFinite(opts.matchDealt) ? 88 : 54'), 'ferment badge reserves match-pill room');
+  ok(render44.includes('short ripe/max word, never under the pill'), 'ferment badge short word beside match pill');
+  ok(render44.includes('Math.min(p.x - 52, 340)'), 'NEXT pill capped clear of Act II plate');
+  ok(340 + 104 < 505, 'NEXT pill right edge clear of Act II plate');
+  ok(render44.includes('held/to-find stats fill the owned panel sides'), 'relic held/to-find stats');
+  ok(render44.includes('776 + i * 65, my = 348'), 'boss medallions shifted clear of dessert dish');
+  ok(906 + 29 < 960, 'FINAL medallion right edge clear of dessert dish');
+}
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

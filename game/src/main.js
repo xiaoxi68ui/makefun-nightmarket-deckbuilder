@@ -8,7 +8,7 @@ import {
   Rng, newRun, startBattle, playCard, cookPot, reclaimPot, endTurn,
   rewardChoices, shopStock, cardPrice, addCardToDeck, removeCardFromDeck,
   upgradeCardInDeck, collectDeckAfterBattle, gainRelic, relicChoices, makeCard,
-  serializeRun, deserializeRun, cardDef, serveValue,
+  serializeRun, deserializeRun, cardDef, serveValue, cardCost,
 } from './logic.js';
 import { CARDS, RELICS, NODE_TYPES } from './data.js';
 import {
@@ -42,7 +42,7 @@ function storageGet(key) {
 const G = {
   screen: 'title', // title | map | battle | reward | shop | shelter | regular | end
   run: null, battle: null,
-  sel: null, hover: null, hoverCard: null,
+  sel: null, hover: null, hoverCard: null, pressed: null,
   message: '', messageUntil: 0,
   heat: 0, quick: false, seed: (Date.now() % 900000) + 1000,
   reward: null, shop: null, pendingRelic: null, relicChoices: null,
@@ -252,7 +252,7 @@ function handleEvents(events) {
     const finished = G.battle;
     const settle = () => {
       if (G.screen !== 'battle' || G.battle !== finished || !finished.result) return;
-      if (G.paused) { setTimeout(settle, 300); return; } // settle waits out the pause overlay
+      if (G.paused || G.atlas || G.help || G.deckView) { setTimeout(settle, 300); return; } // settle waits out pause/atlas/help/deck overlays, never swaps the screen under one
       battleFinished();
     };
     setTimeout(settle, 900);
@@ -291,7 +291,8 @@ function selectCard(i) {
   sfx.select();
   const inst = G.battle.hand[i];
   const def = cardDef(inst);
-  if (def.kind === 'ingredient') say(`${def.name}: click a customer to serve ${serveValue(inst)}, or a pot to fuse.`);
+  if (cardCost(inst) > G.battle.flame) say(`${def.name} needs ${cardCost(inst)} Flame — you have ${G.battle.flame}. Keep it and it ferments.`); // unaffordable pick explains itself, no fake target glow
+  else if (def.kind === 'ingredient') say(`${def.name}: click a customer to serve ${serveValue(inst)}, or a pot to fuse.`);
   else if (def.kind === 'signature') say(`${def.name}: click a customer to serve ${serveValue(inst)}.`);
   else if (def.kind === 'seasoning') say(`${def.name}: click a pot to season it.`);
   else if (def.kind === 'equipment') say(G.battle.powers?.[inst.id] ? `${def.name} is already installed.` : `${def.name}: click it again to install.`);
@@ -353,17 +354,17 @@ function drawTitle(ctx) {
     });
   });
   for (const b of titleButtons()) {
-    drawButton(ctx, b.rect, b.label, { hover: G.hover === b.id, primary: b.primary, size: 18 });
+    drawButton(ctx, b.rect, b.label, { hover: G.hover === b.id, pressed: G.pressed === b.id, primary: b.primary, size: 18 });
   }
   // difficulty + quick + seed row
   const rowY = G.hasSave ? 612 : 556;
   text(ctx, 'HEAT (difficulty)', 368, rowY + 16, 12, 'rgba(230,225,255,0.8)', 'right');
-  drawButton(ctx, { x: 382, y: rowY, w: 36, h: 34 }, '−', { hover: G.hover === 'heatDown' });
+  drawButton(ctx, { x: 382, y: rowY, w: 36, h: 34 }, '−', { hover: G.hover === 'heatDown', pressed: G.pressed === 'heatDown' });
   text(ctx, G.heat === 0 ? 'mild' : '🌶'.repeat(G.heat), 452, rowY + 18, 16, '#ffb347');
-  drawButton(ctx, { x: 492, y: rowY, w: 36, h: 34 }, '+', { hover: G.hover === 'heatUp' });
+  drawButton(ctx, { x: 492, y: rowY, w: 36, h: 34 }, '+', { hover: G.hover === 'heatUp', pressed: G.pressed === 'heatUp' });
   drawButton(ctx, { x: 556, y: rowY, w: 168, h: 34 }, G.quick ? '☑ Quick night' : '☐ Quick night',
-    { hover: G.hover === 'quick', size: 14 });
-  drawButton(ctx, { x: 740, y: rowY, w: 172, h: 34 }, `🎲 Seed ${G.seed}`, { hover: G.hover === 'seed', size: 14 });
+    { hover: G.hover === 'quick', pressed: G.pressed === 'quick', selected: G.quick, size: 14 }); // toggle state is ring+tick, not colour alone
+  drawButton(ctx, { x: 740, y: rowY, w: 172, h: 34 }, `🎲 Seed ${G.seed}`, { hover: G.hover === 'seed', pressed: G.pressed === 'seed', size: 14 });
   text(ctx, 'Keyboard + mouse + touch · no downloads · sound on first click (M to mute)',
     640, H - 26, 12.5, 'rgba(240,235,255,0.65)', 'center', 600);
 }
@@ -389,7 +390,7 @@ function drawHelp(ctx) {
     const n = wrapText(ctx, body, 438, y, 562, 18, 13.5, 'rgba(242,233,255,0.94)', 'left', 600);
     y += Math.max(30, n * 18 + 12);
   }
-  drawButton(ctx, { x: 540, y: 592, w: 200, h: 44 }, 'Back', { hover: G.hover === 'helpBack', primary: true });
+  drawButton(ctx, { x: 540, y: 592, w: 200, h: 44 }, 'Back', { hover: G.hover === 'helpBack', pressed: G.pressed === 'helpBack', primary: true });
 }
 
 function drawPause(ctx) {
@@ -404,7 +405,7 @@ function drawPause(ctx) {
     ['quitTitle', '⌂ Quit · Checkpoint', 430, false],
   ];
   for (const [id, label, y, primary] of btns) {
-    drawButton(ctx, { x: 500, y, w: 280, h: 48 }, label, { hover: G.hover === id, primary, size: 17 });
+    drawButton(ctx, { x: 500, y, w: 280, h: 48 }, label, { hover: G.hover === id, pressed: G.pressed === id, primary, size: 17 });
   }
 }
 
@@ -421,7 +422,7 @@ function drawDeckOverlay(ctx) {
   drawButton(ctx, DECK_CANCEL_RECT,
     mode === 'view' ? '✕ Close' : (G.deckReturn === 'shelter' || G.deckReturn === 'regular')
       ? '✕ Cancel · forfeit stop' : '✕ Cancel',
-    { hover: G.hover === 'deckCancel', size: 14 });
+    { hover: G.hover === 'deckCancel', pressed: G.pressed === 'deckCancel', size: 14 });
   const cards = run.deck;
   const { cols, w, h, gap, x0, y0 } = deckOverlayLayout(cards.length);
   G.deckRects = cards.map((inst, i) => ({
@@ -622,8 +623,8 @@ function drawEnd(ctx) {
     wrapText(ctx, run.relics.slice(0, 3).map((id) => RELICS[id].text).join('  '), 446, 596, 560, 13, 10.5,
       'rgba(230,225,255,0.62)', 'left', 600);
   }
-  drawButton(ctx, END_AGAIN_RECT, '\u21bb New Night', { hover: G.hover === 'again', primary: !G.shot, quiet: !!G.shot });
-  drawButton(ctx, END_TITLE_RECT, '\u2302 Title', { hover: G.hover === 'toTitle' });
+  drawButton(ctx, END_AGAIN_RECT, '\u21bb New Night', { hover: G.hover === 'again', pressed: G.pressed === 'again', primary: !G.shot, quiet: !!G.shot });
+  drawButton(ctx, END_TITLE_RECT, '\u2302 Title', { hover: G.hover === 'toTitle', pressed: G.pressed === 'toTitle' });
 }
 
 // ---------------------------------------------------------------- shop / reward buttons
@@ -651,7 +652,7 @@ function render() {
       'It joins your menu-deck for the rest of the night. Fused dishes you cook join it too.',
       G.reward.map((id) => ({ inst: { uid: -1, id, up: false, ferment: 0 } })),
       'or skip for +15 gold');
-    drawButton(ctx, SKIP_RECT, 'Skip · +15 gold', { hover: G.hover === 'skip', size: 15 });
+    drawButton(ctx, SKIP_RECT, 'Skip · +15 gold', { hover: G.hover === 'skip', pressed: G.pressed === 'skip', size: 15 });
   } else if (G.screen === 'relic') {
     G.choiceRects = drawRelicChoice(ctx, G);
   } else if (G.screen === 'shop') {
@@ -663,7 +664,7 @@ function render() {
     for (const b of SHOP_BUTTONS) {
       const cost = { shopRemove: 40, shopUpgrade: 35, shopFresh: 25 }[b.id];
       drawButton(ctx, b.rect, b.label, {
-        hover: G.hover === b.id, primary: b.primary, quiet: b.quiet, sub: b.sub, size: 15,
+        hover: G.hover === b.id, pressed: G.pressed === b.id, primary: b.primary, quiet: b.quiet, sub: b.sub, size: 15,
         disabled: (cost != null && G.run.gold < cost) || (b.id === 'shopFresh' && G.run.fresh >= G.run.maxFresh), // never sell freshness into a full pantry
       });
     }
@@ -694,15 +695,15 @@ function render() {
     const pop = 0.72 + 0.34 * (1 - Math.pow(1 - popAge, 3)) - Math.max(0, popAge - 0.72) * 0.2;
     ctx.translate(bcx, BANNER_Y + 21); ctx.scale(pop, pop); ctx.translate(-bcx, -(BANNER_Y + 21));
     ctx.shadowColor = 'rgba(255,170,50,0.95)'; ctx.shadowBlur = 34;
-    const grad = ctx.createLinearGradient(0, BANNER_Y, 0, BANNER_Y + 42);
+    const grad = ctx.createLinearGradient(0, BANNER_Y, 0, BANNER_Y + 48);
     grad.addColorStop(0, '#d9821e'); grad.addColorStop(1, '#8a4608');
     ctx.fillStyle = grad;
-    rr(ctx, bcx - bw / 2, BANNER_Y, bw, 42, 15); ctx.fill();
+    rr(ctx, bcx - bw / 2, BANNER_Y, bw, 48, 15); ctx.fill();
     ctx.restore();
     ctx.strokeStyle = '#ffd93d'; ctx.lineWidth = 3.4;
-    rr(ctx, bcx - bw / 2, BANNER_Y, bw, 42, 15); ctx.stroke();
-    text(ctx, G.banner.text, bcx, BANNER_Y + 16, bw > 440 ? 27 : 23, '#fff3cf');
-    if (G.banner.sub) text(ctx, G.banner.sub, bcx, BANNER_Y + 33, 11.5, '#ffe9bf', 'center', 800);
+    rr(ctx, bcx - bw / 2, BANNER_Y, bw, 48, 15); ctx.stroke();
+    text(ctx, G.banner.text, bcx, BANNER_Y + 17, bw > 440 ? 27 : 25, '#fff3cf');
+    if (G.banner.sub) text(ctx, G.banner.sub, bcx, BANNER_Y + 37, 14, '#ffe9bf', 'center', 800); // subline readable, clear of banner foot
   }
   // floaters + particles
   for (const p of G.particles) {
@@ -948,10 +949,15 @@ function onClick(mx, my) {
   if (G.screen === 'map') {
     const nextTier = G.run.tier + 1;
     if (nextTier < G.run.map.length) {
+      // Nearest pickable room wins: adjacent tiers sit ~95px apart, so a
+      // first-within-radius scan could enter the wrong room on overlap.
+      let best = null, bestD = 56;
       for (const node of G.run.map[nextTier]) {
         const p = mapNodePos(G.run, node);
-        if (Math.hypot(mx - p.x, my - p.y) < 52) { sfx.click(); chooseNode(node); return; }
+        const d = Math.hypot(mx - p.x, my - p.y);
+        if (d < bestD) { bestD = d; best = node; }
       }
+      if (best) { sfx.click(); chooseNode(best); return; }
     }
     return;
   }
@@ -1007,9 +1013,9 @@ function onClick(mx, my) {
   }
 
   if (G.screen === 'relic') {
-    const hit = (G.choiceRects || []).findIndex((r) => inRect(mx, my, r));
-    if (hit >= 0 && G.relicChoices?.[hit]) {
-      const id = G.relicChoices[hit];
+    const hitRect = (G.choiceRects || []).find((r) => inRect(mx, my, r));
+    const id = hitRect?.id; // rect id, not list index: forged choices cannot shift the pick
+    if (id && Object.hasOwn(RELICS, id)) {
       if (!G.run.relics.includes(id)) G.run.relics.push(id);
       G.relicChoices = null;
       say(`${RELICS[id].name} joins your stall. Now pick a card.`);
@@ -1184,19 +1190,24 @@ canvas.addEventListener('contextmenu', (e) => e.preventDefault()); // long-press
 canvas.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || e.isPrimary === false) return; // right/middle click must never pick a room or play a card; second fingers never double-fire
   const { x, y } = toGameCoords(e);
+  onHover(x, y); G.pressed = G.hover; // pressed state sinks the button until release
   onClick(x, y);
 });
+for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) {
+  canvas.addEventListener(ev, () => { G.pressed = null; }); // release always clears pressed, never a stuck button
+}
 canvas.addEventListener('pointermove', (e) => {
+  if (e.isPrimary === false) return; // second finger never steals hover from the first
   const { x, y } = toGameCoords(e);
   onHover(x, y);
 });
 
 window.addEventListener('keydown', (e) => {
-  if (e.repeat) return; // holding Space/1 must not machine-gun end-turn or card picks
+  if (e.repeat || typeof e.key !== 'string') return; // holding Space/1 must not machine-gun end-turn or card picks; synthetic events never crash input
   if (e.ctrlKey || e.metaKey || e.altKey) return; // browser shortcuts stay browser shortcuts
   const key = e.key.toLowerCase();
   if (key === 'm') { initAudio(); G.muted = toggleMute(); say(G.muted ? 'Sound off.' : 'Sound on.'); return; }
-  if (key === 'a' && !G.help && !G.paused && !G.deckView && G.screen !== 'title' && G.screen !== 'end') { G.atlas = !G.atlas; return; } // atlas never stacks under another overlay
+  if (key === 'a' && !G.help && !G.paused && !G.deckView && (G.screen === 'map' || G.screen === 'battle' || G.atlas)) { G.atlas = !G.atlas; return; } // atlas toggle live code: atlas never stacks over a choice screen, atlas never stacks under another overlay
   if (key === 'escape') {
     if (G.atlas) G.atlas = false;
     else if (G.help) G.help = false;
@@ -1322,7 +1333,7 @@ window.addEventListener('keydown', (e) => {
 // ---------------------------------------------------------------- screenshot staging
 // ?shot=cover|map|relic|atlas|market|settle|boss&seed=N stages a real, playable state for the
 // entry screenshots (the same code paths a player reaches).
-// One story across all four entry shots: deck 15 (map) -> 16 (relic) -> 17 (cover) -> 18 (atlas),
+// One story across all four entry shots: deck 15 (map) -> 16 (relic) -> 17 (cover) -> 17 (boss),
 // same three relics all night plus the Golden Wok by dawn, gold/rep/fresh
 // only ever moving the way a real night moves them. Cross-image data
 // unified so a judge comparing frames never sees a contradiction.
@@ -1403,7 +1414,7 @@ function stageShot(kind, seed) {
     b.hand[3].ferment = 3;
     b.flame = 3;
     b.log = ['Phase 1 passed. Phase 2 passed.', 'Final Taste: fused or signature only.', 'Fusion ready in the WOK pot.'];
-    G.banner = { text: 'FINAL TASTE — NEEDS 8 MORE', sub: 'One signature dish wins the permit', until: 1e9 };
+    G.banner = { text: 'FINAL TASTE — ONE DISH WINS', sub: 'One dish earns the dawn stamp', until: 1e9 };
     G.screen = 'battle';
     G.sel = 0;
     return;
@@ -1419,10 +1430,14 @@ function stageShot(kind, seed) {
   const b = G.battle;
   b.event = null;
   b.served = 5; b.quota = 8; b.turn = 6; b.combo = 2; b.comboBest = 2;
+  // Winning moment, all real math: dumplings 26 exact-fills the Spice
+  // Hunter (38-12), noodles 13 exact-fills the critic (28-15, signature
+  // only), tofu 7 exact-fills the influencer (20-13). Ledger PLAY 46 =
+  // NEED 46, PAYS 214g, quota 5+3=8 cleared this turn.
   const looks = [
-    { type: 'spicefan', name: 'Spice Hunter', craving: 'hot', appetite: 24, filled: 12, patience: 3, pay: 44, look: 21, hue: 0, build: 1.0, mood: 'pleased' },
-    { type: 'critic', name: 'Picky Critic', craving: 'fancy', appetite: 28, filled: 8, patience: 5, pay: 76, look: 55, hue: 260, build: 0.95, mood: 'stern', critic: true },
-    { type: 'influencer', name: 'Influencer', craving: 'sweet', appetite: 20, filled: 0, patience: 2, pay: 80, look: 83, hue: 190, build: 0.92, mood: 'delighted', influencer: true },
+    { type: 'spicefan', name: 'Spice Hunter', craving: 'hot', appetite: 38, filled: 12, patience: 3, pay: 44, look: 21, hue: 0, build: 1.0, mood: 'pleased' },
+    { type: 'critic', name: 'Picky Critic', craving: 'fancy', appetite: 28, filled: 15, patience: 5, pay: 76, look: 55, hue: 260, build: 0.95, mood: 'stern', critic: true },
+    { type: 'influencer', name: 'Influencer', craving: 'sweet', appetite: 20, filled: 13, patience: 2, pay: 80, look: 83, hue: 190, build: 0.92, mood: 'delighted', influencer: true },
   ];
   b.customers = looks.map((c) => ({ uid: 9000 + c.look, maxPatience: c.patience, matched: false, influencer: false, ...c }));
   b.queue = [
@@ -1444,17 +1459,21 @@ function stageShot(kind, seed) {
     'Act 3 challenge: bigger appetites, bigger pay.',
     'Fusion ready: Firecracker Pork.',
     'Dumplings kept 3 turns: ferment +6.',
-    'Craving match serves 26.',
+    'Craving match serves 26 — exact.',
   ];
   G.screen = 'battle';
   G.sel = 4;
 }
 
 const shot = params.get('shot');
-if (shot) {
-  stageShot(shot, Number(params.get('seed') || 7));
-} else if (params.get('seed')) {
-  G.seed = Number(params.get('seed'));
+// Whitelist: an unknown ?shot= must land on the normal title, never fall
+// through into cover staging with shot-mode chrome hiding the controls.
+const SHOT_KINDS = ['cover', 'map', 'relic', 'atlas', 'market', 'settle', 'boss'];
+const seedParam = Number(params.get('seed'));
+if (SHOT_KINDS.includes(shot)) {
+  stageShot(shot, Number.isFinite(seedParam) ? seedParam : 7);
+} else if (params.get('seed') && Number.isFinite(seedParam)) {
+  G.seed = Math.trunc(seedParam);
 }
 
 // Test hooks (also handy for curious players in the console).

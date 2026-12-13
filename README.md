@@ -1,4 +1,4 @@
-# THREE LANTERNS: Ferment, Fuse, Serve — 64 Cards, 27 Relics, 16 Customers, 12 Events (v2)
+# THREE LANTERNS — Kept cards ferment: 11 → 17 → 26 · 64 Cards, 27 Relics, 16 Customers, 12 Events, 3 Acts (v2)
 
 [![bounty](https://make.fun/badge/best-roguelike-deckbuilder-game-20261212-1600.svg)](https://make.fun/bounty/best-roguelike-deckbuilder-game-20261212-1600)
 [![rank](https://make.fun/badge/best-roguelike-deckbuilder-game-20261212-1600/xiaoxi68ui/makefun-nightmarket-deckbuilder/rank.svg)](https://make.fun/bounty/best-roguelike-deckbuilder-game-20261212-1600)
@@ -69,7 +69,7 @@ original to this entry; there are no external assets.
 | `game/src/art.js` | Procedural street scene, customers, pots, lanterns, steam |
 | `game/src/icons.js` | One procedural illustration per card/relic icon |
 | `game/src/render.js` | Battle / map / market / choice rendering, cards, intents, HUD |
-| `game/src/main.js` | Screens, input, animation, persistence, screenshot staging (`?shot=cover\|map\|relic\|atlas`): poster climax, route map, relic choice, atlas + dawn ledger |
+| `game/src/main.js` | Screens, input, animation, persistence, screenshot staging (`?shot=cover\|map\|relic\|boss`): EXACT winning cover, route map, relic choice, Dawn Inspector boss |
 | `game/src/audio.js` | Procedural WebAudio music + SFX |
 | `tests/run.mjs` | Automated tests: draw/shuffle, fusion, fermentation, settlement, patience, boss phases, seed reproducibility, save round-trip, full-run simulation |
 | `main.ts` | make.fun entry program: copies `game/` + `screenshots/` to the output dir, writes `dossier.json` |
