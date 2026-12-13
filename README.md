@@ -1,4 +1,4 @@
-# THREE LANTERNS — fuse ingredients, ferment your hand, feed the queue: 42-card pool · 15 relics · 9 stops · dawn boss
+# THREE LANTERNS: Ferment, Fuse, Serve — 64 Cards, 27 Relics, 16 Customers, 12 Events (v2)
 
 [![bounty](https://make.fun/badge/best-roguelike-deckbuilder-game-20261212-1600.svg)](https://make.fun/bounty/best-roguelike-deckbuilder-game-20261212-1600)
 [![rank](https://make.fun/badge/best-roguelike-deckbuilder-game-20261212-1600/xiaoxi68ui/makefun-nightmarket-deckbuilder/rank.svg)](https://make.fun/bounty/best-roguelike-deckbuilder-game-20261212-1600)
@@ -25,12 +25,15 @@ menu** — and the menu rewrites itself while you cook.
   satisfaction and a tip. Picky critics accept only fused or signature
   dishes; influencers pay double but barely wait; rain can close your
   dessert lane.
-- **One night route:** a visible map of rooms — open stall, busy stalls,
-  challenges (relics), night market (buy / remove / upgrade), rain shelter,
-  old regular events — ending at the **Dawn Inspection**, a three-phase boss
+- **One night route, 3 acts:** Lantern Row → Smoke Alley → Dawn Gate, a
+  visible map of rooms — open stall, busy stalls, challenges (relics),
+  night market (buy / remove / upgrade), rain shelter, old regular events —
+  ending at the **Dawn Inspection**, a three-phase boss
   (Hygiene Check → Ledger Audit tax → Final Taste, dishes only).
-- **42-card pool** across ingredients, fire, seasoning, signature dishes and
-  equipment; **15 relics**; **11 fusion recipes**; **9 route stops**;
+- **64-card pool** (23 ingredients, 10 fire, 11 seasoning, 10 signature
+  dishes, 10 equipment); **27 relics**; **20 named fusion recipes**;
+  **16 customer archetypes**; **12 night events**; **12 route stops**;
+  an in-game **Atlas** (press `A`) proving every count;
   **Lantern Combo**: craving-matched serves light the three lanterns on
   the string over your stall — three lit bursts into +1 Flame and a draw,
   and your stall visibly
@@ -43,7 +46,7 @@ menu** — and the menu rewrites itself while you cook.
 Keyboard, mouse and touch all work: click a card, then click its target (a
 customer to serve, a pot to fuse or season; click a full pot to cook).
 Keys `1–9` pick a card, `Q/W/E` aim at pots, `Z/X/C` at customers,
-`Space` ends the turn, `D` views your deck, `P` pauses, `M` mutes.
+`Space` ends the turn, `A` opens the Atlas, `D` views your deck, `P` pauses, `M` mutes.
 
 Everything is procedural: the lantern-lit street, queueing customers with
 distinct builds and expressions, steaming pots, card illustrations, and a
@@ -58,12 +61,12 @@ original to this entry; there are no external assets.
 | File | What |
 | --- | --- |
 | `game/index.html` | Page shell |
-| `game/src/data.js` | 42 cards, 15 relics, 11 recipes, customers, events, boss phases, map nodes |
+| `game/src/data.js` | 64 cards, 27 relics, 20 recipes, 16 customers, 12 events, 3 acts, boss phases, map nodes |
 | `game/src/logic.js` | Pure rules: deck/hand, fusion, fermentation, serving, patience, boss, shop, save (shared by browser + tests) |
 | `game/src/art.js` | Procedural street scene, customers, pots, lanterns, steam |
 | `game/src/icons.js` | One procedural illustration per card/relic icon |
 | `game/src/render.js` | Battle / map / market / choice rendering, cards, intents, HUD |
-| `game/src/main.js` | Screens, input, animation, persistence, screenshot staging (`?shot=cover\|map\|market\|settle`): mid-shift climax, route map, market, dawn settlement |
+| `game/src/main.js` | Screens, input, animation, persistence, screenshot staging (`?shot=cover\|map\|relic\|atlas`): poster climax, route map, relic choice, atlas + dawn ledger |
 | `game/src/audio.js` | Procedural WebAudio music + SFX |
 | `tests/run.mjs` | Automated tests: draw/shuffle, fusion, fermentation, settlement, patience, boss phases, seed reproducibility, save round-trip, full-run simulation |
 | `main.ts` | make.fun entry program: copies `game/` + `screenshots/` to the output dir, writes `dossier.json` |
