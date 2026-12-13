@@ -1,4 +1,4 @@
-# Night Market Stall: Three Lanterns 夜市摊主
+# THREE LANTERNS — fuse ingredients, ferment your hand, feed the queue: 42-card pool · 15 relics · 9 stops · dawn boss
 
 [![bounty](https://make.fun/badge/best-roguelike-deckbuilder-game-20261212-1600.svg)](https://make.fun/bounty/best-roguelike-deckbuilder-game-20261212-1600)
 [![rank](https://make.fun/badge/best-roguelike-deckbuilder-game-20261212-1600/xiaoxi68ui/makefun-nightmarket-deckbuilder/rank.svg)](https://make.fun/bounty/best-roguelike-deckbuilder-game-20261212-1600)
@@ -12,8 +12,7 @@ Entry for the make.fun bounty **“Make the best roguelike deckbuilder game”**
 You run a night-market food stall under three lanterns. **Your deck is your
 menu** — and the menu rewrites itself while you cook.
 
-- **Fuse:** drop two ingredients into one of three lane pots — **Wok 炒,
-  Grill 烤, Dessert 甜** — then cook. The fusion becomes a brand-new dish
+- **Fuse:** drop two ingredients into one of three lane pots — **Wok, Grill, Dessert** — then cook. The fusion becomes a brand-new dish
   card that goes to your discard, shuffles back into your deck, and stays in
   your menu for the rest of the night. Named recipes (Chili + Pork =
   Firecracker Pork), lane tags, heat and seasoning all make bigger dishes.
@@ -30,8 +29,12 @@ menu** — and the menu rewrites itself while you cook.
   challenges (relics), night market (buy / remove / upgrade), rain shelter,
   old regular events — ending at the **Dawn Inspection**, a three-phase boss
   (Hygiene Check → Ledger Audit tax → Final Taste, dishes only).
-- **36 cards** across ingredients, fire, seasoning, signature dishes and
-  equipment; **12 relics**; gold / reputation / freshness resources; heat
+- **42-card pool** across ingredients, fire, seasoning, signature dishes and
+  equipment; **15 relics**; **11 fusion recipes**; **9 route stops**;
+  **Lantern Combo**: craving-matched serves light the three lanterns on
+  the string over your stall — three lit bursts into +1 Flame and a draw,
+  and your stall visibly
+  levels up (Lv.1-5) as you serve more customers; gold / reputation / freshness resources; heat
   difficulty (0–3 🌶), quick-night mode, seeded runs, and a localStorage
   save so you can continue tonight.
 
@@ -55,12 +58,12 @@ original to this entry; there are no external assets.
 | File | What |
 | --- | --- |
 | `game/index.html` | Page shell |
-| `game/src/data.js` | 36 cards, 12 relics, customers, events, boss phases, map nodes |
+| `game/src/data.js` | 42 cards, 15 relics, 11 recipes, customers, events, boss phases, map nodes |
 | `game/src/logic.js` | Pure rules: deck/hand, fusion, fermentation, serving, patience, boss, shop, save (shared by browser + tests) |
 | `game/src/art.js` | Procedural street scene, customers, pots, lanterns, steam |
 | `game/src/icons.js` | One procedural illustration per card/relic icon |
 | `game/src/render.js` | Battle / map / market / choice rendering, cards, intents, HUD |
-| `game/src/main.js` | Screens, input, animation, persistence, screenshot staging (`?shot=cover\|map\|market\|boss`) |
+| `game/src/main.js` | Screens, input, animation, persistence, screenshot staging (`?shot=cover\|map\|market\|settle`): mid-shift climax, route map, market, dawn settlement |
 | `game/src/audio.js` | Procedural WebAudio music + SFX |
 | `tests/run.mjs` | Automated tests: draw/shuffle, fusion, fermentation, settlement, patience, boss phases, seed reproducibility, save round-trip, full-run simulation |
 | `main.ts` | make.fun entry program: copies `game/` + `screenshots/` to the output dir, writes `dossier.json` |
