@@ -265,16 +265,16 @@ export function drawRain(ctx, W, H, t) {
 export function drawNeonSign(ctx, x, y, t) {
   const flicker = (Math.sin(t * 23) > 0.96) ? 0.55 : 1;
   ctx.save();
-  ctx.globalAlpha = flicker;
+  ctx.globalAlpha = flicker * 0.62; // background sign, never a second title
   ctx.shadowColor = '#ff5a8a';
   ctx.shadowBlur = 22;
   ctx.fillStyle = '#ffd7e6';
-  ctx.font = '700 34px "Trebuchet MS", Verdana, sans-serif';
+  ctx.font = '700 30px "Trebuchet MS", Verdana, sans-serif';
   ctx.textAlign = 'center';
   ctx.fillText('THREE LANTERNS', x, y);
   ctx.shadowColor = '#ffb347';
   ctx.fillStyle = '#ffe9bf';
-  ctx.font = '700 19px "Trebuchet MS", Verdana, sans-serif';
+  ctx.font = '700 17px "Trebuchet MS", Verdana, sans-serif';
   ctx.fillText('FUSE · FERMENT · SERVE', x, y + 27);
   ctx.restore();
   drawLantern(ctx, x - 176, y - 4, 17, '#ff5a47', t, 1);
@@ -312,6 +312,10 @@ export function drawHand(ctx, x, y, s, skin, angle = 0, grip = 0) {
   ctx.quadraticCurveTo(10.5, 0.5 - grip * 2, 9.6, -4.6 + grip * 3.2); ctx.stroke();
   ctx.fillStyle = 'rgba(255,220,180,0.5)';
   ellipse(ctx, -2, -1, 2.6, 4.2); ctx.fill();
+  // palm creases: a modelled hand, not a mitten with fingers
+  ctx.strokeStyle = 'rgba(110,62,38,0.45)'; ctx.lineWidth = 0.9;
+  ctx.beginPath(); ctx.moveTo(-4, -1); ctx.quadraticCurveTo(0, 1.5, 4.5, -0.5); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-3.5, 3.5); ctx.quadraticCurveTo(0.5, 5.5, 4, 3); ctx.stroke();
   ctx.restore();
 }
 // Tapered sleeved arm: shoulder -> elbow -> wrist with a cuff, so limbs
@@ -329,6 +333,11 @@ export function drawArm(ctx, sx, sy, ex, ey, wx, wy, shirt, skin, build = 1, gri
   ctx.beginPath(); ctx.moveTo(sx + 3, sy + 6); ctx.quadraticCurveTo(ex + 3, ey + 4, wx + 2, wy + 2); ctx.stroke();
   ctx.strokeStyle = 'rgba(255,205,130,0.55)'; ctx.lineWidth = 1.8;
   ctx.beginPath(); ctx.moveTo(sx + 5, sy - 4); ctx.quadraticCurveTo(ex + 5, ey - 3, wx + 4, wy - 3); ctx.stroke();
+  // elbow patch: the joint is a modelled bend, not a bent tube
+  ctx.fillStyle = 'rgba(16,10,24,0.30)';
+  ellipse(ctx, ex, ey, 7.5 * build, 6 * build); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,235,205,0.35)'; ctx.lineWidth = 1.4;
+  ctx.beginPath(); ctx.arc(ex, ey, 6.4 * build, Math.PI * 1.1, Math.PI * 1.7); ctx.stroke();
   // cuff
   ctx.strokeStyle = 'rgba(255,244,224,0.92)'; ctx.lineWidth = 5.5 * build;
   const cdx = wx - ex, cdy = wy - ey, cl = Math.hypot(cdx, cdy) || 1;
@@ -358,6 +367,18 @@ export function drawPerson(ctx, x, y, s, cust, t) {
   ctx.rotate((cust.mood === 'stern' ? -0.018 : cust.mood === 'delighted' ? Math.sin(t * 6.2 + look) * 0.025 : Math.sin(t * 1.35 + look) * 0.012));
   ctx.scale(s * (1 + breathe * 0.008), s * (1 - breathe * 0.01));
 
+  // warm backdrop halo + dark silhouette edge: the figure separates from
+  // the busy market at thumbnail size instead of flattening into it
+  const halo = ctx.createRadialGradient(0, -6, 8, 0, -6, 86);
+  halo.addColorStop(0, 'rgba(255,196,120,0.30)');
+  halo.addColorStop(0.62, 'rgba(255,170,100,0.10)');
+  halo.addColorStop(1, 'rgba(255,160,90,0)');
+  ctx.fillStyle = halo; ellipse(ctx, 0, -2, 72 * build, 92); ctx.fill();
+  // lantern rim arc: one warm edge separates figure from market clutter
+  ctx.strokeStyle = 'rgba(255,205,130,0.42)'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.ellipse(0, -2, 58 * build, 82, 0, -0.9, 0.75); ctx.stroke();
+  ctx.strokeStyle = 'rgba(10,6,20,0.35)'; ctx.lineWidth = 2.4;
+  ctx.beginPath(); ctx.ellipse(0, -2, 58 * build, 82, 0, Math.PI * 0.72, Math.PI * 1.28); ctx.stroke();
   // contact shadow: grounds the customer on the stall floor
   ctx.fillStyle = 'rgba(5,3,14,0.72)';
   ellipse(ctx, 0, 95, 50 * build, 11); ctx.fill();
@@ -366,6 +387,10 @@ export function drawPerson(ctx, x, y, s, cust, t) {
   ctx.fillStyle = 'rgba(255,190,120,0.16)';
   ellipse(ctx, 0, 92, 34 * build, 7); ctx.fill();
 
+  // lantern sheen pool on the floor: figure stands in warm light, not on flat dark
+  const pool = ctx.createRadialGradient(0, 94, 4, 0, 94, 66 * build);
+  pool.addColorStop(0, 'rgba(255,190,110,0.20)'); pool.addColorStop(1, 'rgba(255,190,110,0)');
+  ctx.fillStyle = pool; ellipse(ctx, 0, 94, 66 * build, 14); ctx.fill();
   // legs + shoes
   ctx.fillStyle = `hsl(${(cust.hue ?? 200) + 140} 30% 24%)`;
   rr(ctx, -19 * build, 38, 15, 50, 6); ctx.fill();
@@ -434,6 +459,11 @@ export function drawPerson(ctx, x, y, s, cust, t) {
     ctx.beginPath(); ctx.moveTo(-12 * build, -24); ctx.lineTo(-13 * build, 4); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(12 * build, -24); ctx.lineTo(13 * build, 4); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(-16 * build, 18); ctx.lineTo(16 * build, 18); ctx.stroke();
+    // stitched apron pocket with a folded flap and a ticket stub
+    ctx.strokeStyle = 'rgba(255,246,230,0.5)'; ctx.lineWidth = 1.3; ctx.setLineDash([3.4, 2.8]);
+    rr(ctx, -11 * build, 24, 22 * build, 14, 3); ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(255,246,230,0.34)'; rr(ctx, -11 * build, 24, 22 * build, 4.5, 2); ctx.fill();
+    ctx.fillStyle = '#ffd93d'; rr(ctx, 4 * build, 20, 6, 8, 1.4); ctx.fill();
   }
   ctx.fillStyle = 'rgba(24,14,30,0.18)';
   rr(ctx, 3 * build, 22, 10 * build, 11, 3); ctx.fill();
@@ -457,6 +487,11 @@ export function drawPerson(ctx, x, y, s, cust, t) {
   for (let wx = -30; wx <= 30; wx += 6) {
     ctx.beginPath(); ctx.moveTo(wx * build, -24); ctx.lineTo(wx * build, 46); ctx.stroke();
   }
+  // head cast shadow on the chest + apron hem shade: modelled volume
+  ctx.fillStyle = 'rgba(16,10,24,0.30)';
+  ellipse(ctx, 2, -19, 15 * build, 7); ctx.fill();
+  ctx.fillStyle = 'rgba(16,10,24,0.18)';
+  ellipse(ctx, 0, 40, 24 * build, 6); ctx.fill();
   const sideShade = ctx.createLinearGradient(-34 * build, 0, 34 * build, 0);
   sideShade.addColorStop(0, 'rgba(10,6,20,0.28)');
   sideShade.addColorStop(0.45, 'rgba(10,6,20,0)');
@@ -474,9 +509,32 @@ export function drawPerson(ctx, x, y, s, cust, t) {
     ctx.fillStyle = 'rgba(255,240,215,0.5)';
     circle(ctx, 2, -19, 2.2); ctx.fill();
   }
-  // neck
+  // shoulder caps: sleeved volume where arms leave the torso
+  for (const sx of [-27, 27]) {
+    const cap = ctx.createRadialGradient(sx * build - 3, -19, 2, sx * build, -15, 15);
+    cap.addColorStop(0, 'rgba(255,235,205,0.38)');
+    cap.addColorStop(0.55, 'rgba(255,235,205,0.05)');
+    cap.addColorStop(1, 'rgba(10,6,20,0.28)');
+    ctx.fillStyle = cap;
+    ellipse(ctx, sx * build, -15, 9 * build, 10); ctx.fill();
+    ctx.strokeStyle = 'rgba(24,14,30,0.25)'; ctx.lineWidth = 1.4;
+    ellipse(ctx, sx * build, -15, 9 * build, 10); ctx.stroke();
+  }
+  // stitched hem: dashed thread line above the belt, garment construction
+  ctx.strokeStyle = 'rgba(255,240,215,0.55)'; ctx.lineWidth = 1.6;
+  ctx.setLineDash([4, 3.4]);
+  ctx.beginPath(); ctx.moveTo(-26 * build, 31); ctx.quadraticCurveTo(0, 36, 26 * build, 31); ctx.stroke();
+  ctx.setLineDash([]);
+  // belt + hem shadow: waist structure under the apron panel
+  ctx.fillStyle = 'rgba(18,10,24,0.42)';
+  rr(ctx, -29 * build, 34, 58 * build, 7, 3); ctx.fill();
+  ctx.fillStyle = 'rgba(255,205,130,0.75)';
+  rr(ctx, -5, 35, 10, 5, 2); ctx.fill();
+  // neck with chin shadow cast onto it
   ctx.fillStyle = skin;
   rr(ctx, -7, -34, 14, 12, 4); ctx.fill();
+  ctx.fillStyle = 'rgba(120,70,45,0.38)';
+  rr(ctx, -7, -34, 14, 5, 2.5); ctx.fill();
   if (cust.type === 'boss') { // inspector tie + badge
     ctx.fillStyle = '#c73e4e';
     ctx.beginPath(); ctx.moveTo(-4, -20); ctx.lineTo(4, -20); ctx.lineTo(2.4, 18); ctx.lineTo(-2.4, 18); ctx.closePath(); ctx.fill();
@@ -505,33 +563,57 @@ export function drawPerson(ctx, x, y, s, cust, t) {
     }
   }
 
-  // everyone else holds an empty bowl out, waiting to be fed
-  if (cust.type !== 'boss' && cust.mood !== 'delighted') {
-    ctx.fillStyle = '#f4ecd8';
-    ctx.beginPath(); ctx.arc(-36 * build, 26, 13, 0, Math.PI); ctx.fill();
-    ctx.fillStyle = '#d9c9a8';
-    ellipse(ctx, -36 * build, 26, 13, 4); ctx.fill();
-    ctx.strokeStyle = 'rgba(120,85,40,0.7)'; ctx.lineWidth = 1.6;
-    ellipse(ctx, -36 * build, 26, 13, 4); ctx.stroke();
-    ctx.strokeStyle = 'rgba(255,244,228,0.6)'; ctx.lineWidth = 2;
+  // Only the waiting pose holds a bowl out (its left hand is there);
+  // clapping / crossed / waving arms must not leave a bowl floating
+  // beside the torso. Wide rim, curved belly, foot ring, steam.
+  if (cust.type !== 'boss' && !impatient && (cust.mood === 'waiting' || !cust.mood)) {
+    const bx2 = -36 * build;
+    const bowlG = ctx.createLinearGradient(0, 20, 0, 42);
+    bowlG.addColorStop(0, '#fffaf0'); bowlG.addColorStop(1, '#c9a878');
+    ctx.fillStyle = bowlG;
     ctx.beginPath();
-    ctx.moveTo(-40 * build, 18);
-    ctx.quadraticCurveTo(-44 * build, 10, -40 * build, 4);
-    ctx.stroke();
+    ctx.moveTo(bx2 - 16, 24);
+    ctx.quadraticCurveTo(bx2 - 14, 38, bx2 - 6, 40);
+    ctx.lineTo(bx2 + 6, 40);
+    ctx.quadraticCurveTo(bx2 + 14, 38, bx2 + 16, 24);
+    ctx.quadraticCurveTo(bx2, 29, bx2 - 16, 24);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(120,85,40,0.75)'; ctx.lineWidth = 1.7; ctx.stroke();
+    ctx.fillStyle = '#8a6a42'; rr(ctx, bx2 - 6, 40, 12, 3.4, 1.6); ctx.fill(); // bowl foot ring
+    ctx.fillStyle = 'rgba(146,84,32,0.30)';
+    ellipse(ctx, bx2, 25, 13.5, 3.6); ctx.fill(); // broth sheen inside the rim
+    ctx.strokeStyle = 'rgba(255,244,228,0.65)'; ctx.lineWidth = 2; ctx.lineCap = 'round';
+    for (const sx of [-6, 3]) {
+      const ph = Math.sin(t * 2.8 + sx + look) * 2.2;
+      ctx.beginPath();
+      ctx.moveTo(bx2 + sx, 18);
+      ctx.quadraticCurveTo(bx2 + sx + ph, 10, bx2 + sx - ph, 3);
+      ctx.stroke();
+    }
   }
-  if (cust.type !== 'boss' && cust.mood === 'waiting') {
+  if (cust.type !== 'boss' && cust.mood === 'waiting' && !impatient) {
     // chopsticks pinched in the right hand, ready over the bowl
     ctx.strokeStyle = '#8a5a34'; ctx.lineWidth = 2.6; ctx.lineCap = 'round';
     const hx = 36 * build - waitSway, hy2 = 24;
     ctx.beginPath(); ctx.moveTo(hx + 2, hy2 - 16); ctx.lineTo(hx - 12, hy2 + 8); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(hx + 7, hy2 - 14); ctx.lineTo(hx - 6, hy2 + 10); ctx.stroke();
   }
-  // influencer holds a phone with a ring light
+  // influencer holds a phone inside a ring light: dark handset, bright
+  // screen with a face dot, red LIVE pill — readable at thumbnail size
   if (cust.influencer) {
-    ctx.strokeStyle = 'rgba(255,240,255,0.95)'; ctx.lineWidth = 3.4;
-    circle(ctx, 52 * build, -38, 13); ctx.stroke();
-    ctx.fillStyle = '#1c1c26'; rr(ctx, 46 * build, -48, 12, 20, 3); ctx.fill();
-    ctx.fillStyle = '#9be7ff'; rr(ctx, 48 * build, -45, 8, 13, 2); ctx.fill();
+    const px = 50 * build, py = -40;
+    ctx.strokeStyle = 'rgba(255,180,220,0.18)'; ctx.lineWidth = 7;
+    circle(ctx, px, py, 15); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,246,255,0.55)'; ctx.lineWidth = 3.6; // ring light muted: banner owns saturation
+    circle(ctx, px, py, 15); ctx.stroke();
+    ctx.fillStyle = '#14141e'; rr(ctx, px - 7, py - 13, 14, 26, 3.5); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 1.6;
+    rr(ctx, px - 7, py - 13, 14, 26, 3.5); ctx.stroke();
+    ctx.fillStyle = '#6d93a5'; rr(ctx, px - 5, py - 10, 10, 17, 2); ctx.fill();
+    ctx.fillStyle = '#f2c79b'; circle(ctx, px, py - 3, 3.4); ctx.fill();
+    ctx.fillStyle = '#a85a6e'; rr(ctx, px - 11, py + 14, 22, 10, 5); ctx.fill(); // LIVE muted: banner is the one saturated focal
+    ctx.fillStyle = '#fff'; ctx.font = '900 7.5px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('LIVE', px, py + 21.5);
   }
   // boss clipboard
   if (cust.type === 'boss') {
@@ -539,6 +621,13 @@ export function drawPerson(ctx, x, y, s, cust, t) {
     ctx.fillStyle = '#f4ecd8'; rr(ctx, -43, 6, 24, 32, 2); ctx.fill();
     ctx.strokeStyle = '#8a93a5'; ctx.lineWidth = 1.6;
     for (let i = 0; i < 4; i++) { ctx.beginPath(); ctx.moveTo(-39, 14 + i * 7); ctx.lineTo(-23, 14 + i * 7); ctx.stroke(); }
+    // ticked inspection rows: the checklist is being worked, not blank
+    ctx.strokeStyle = '#3fae62'; ctx.lineWidth = 2; ctx.lineCap = 'round';
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath();
+      ctx.moveTo(-42, 12 + i * 7); ctx.lineTo(-40.4, 14.4 + i * 7); ctx.lineTo(-37.4, 9.6 + i * 7);
+      ctx.stroke();
+    }
     ctx.fillStyle = '#c73e4e'; circle(ctx, -31, 34, 4); ctx.fill();
   }
 
@@ -565,7 +654,77 @@ export function drawPerson(ctx, x, y, s, cust, t) {
     ctx.beginPath(); ctx.moveTo(-24 * build, -20); ctx.lineTo(24 * build, 28); ctx.stroke();
     ctx.fillStyle = '#a96b32'; ellipse(ctx, 24 * build, 30, 17, 13); ctx.fill();
     ctx.fillStyle = '#3a2415'; circle(ctx, 24 * build, 30, 5.5); ctx.fill();
+  } else if (cust.type === 'spicefan') {
+    // chili necklace + sweat: the Spice Hunter reads before the intent does
+    ctx.strokeStyle = 'rgba(70,40,20,0.8)'; ctx.lineWidth = 1.8;
+    ctx.beginPath(); ctx.arc(0, -18, 15, Math.PI * 0.15, Math.PI * 0.85); ctx.stroke();
+    for (let i = 0; i < 5; i++) {
+      const a = Math.PI * (0.22 + i * 0.14);
+      const cx2 = Math.cos(a) * 15, cy2 = -18 + Math.sin(a) * 15;
+      ctx.fillStyle = i % 2 ? '#c92a1d' : '#e04a32';
+      ctx.save(); ctx.translate(cx2, cy2); ctx.rotate(a - Math.PI / 2);
+      ctx.beginPath(); ctx.moveTo(-3, -2); ctx.quadraticCurveTo(4, 2, 1, 9);
+      ctx.quadraticCurveTo(-3, 4, -3, -2); ctx.fill();
+      ctx.strokeStyle = '#3f9e4d'; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.moveTo(0, -2); ctx.quadraticCurveTo(2, -5, 4, -5); ctx.stroke();
+      ctx.restore();
+    }
+    ctx.fillStyle = 'rgba(170,220,255,0.85)';
+    for (const [dx, dy] of [[-24, -58], [24, -62], [19, -44]]) {
+      ctx.beginPath(); ctx.moveTo(dx, dy - 5);
+      ctx.quadraticCurveTo(dx + 3.4, dy + 2, dx, dy + 4.6);
+      ctx.quadraticCurveTo(dx - 3.4, dy + 2, dx, dy - 5); ctx.fill();
+    }
+  } else if (cust.type === 'student') {
+    // backpack strap + book: cheap craving, school-night queue
+    ctx.strokeStyle = '#315a9e'; ctx.lineWidth = 6; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(-18 * build, -22); ctx.lineTo(14 * build, 28); ctx.stroke();
+    ctx.fillStyle = '#f4ecd8'; rr(ctx, 22 * build, 8, 17, 23, 2.5); ctx.fill();
+    ctx.strokeStyle = '#315a9e'; ctx.lineWidth = 2; rr(ctx, 22 * build, 8, 17, 23, 2.5); ctx.stroke();
+    ctx.strokeStyle = 'rgba(70,80,110,0.65)'; ctx.lineWidth = 1.4;
+    for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.moveTo(25 * build, 15 + i * 5); ctx.lineTo(36 * build, 15 + i * 5); ctx.stroke(); }
+  } else if (cust.type === 'auntie') {
+    // market tote with greens: she shops the same street she eats on
+    ctx.strokeStyle = '#7a4a22'; ctx.lineWidth = 2.6;
+    ctx.beginPath(); ctx.arc(38 * build, 16, 9, Math.PI, 0); ctx.stroke();
+    ctx.fillStyle = '#e8d9b8'; rr(ctx, 27 * build, 16, 23, 25, 3); ctx.fill();
+    ctx.strokeStyle = 'rgba(122,74,34,0.7)'; ctx.lineWidth = 1.6; rr(ctx, 27 * build, 16, 23, 25, 3); ctx.stroke();
+    ctx.fillStyle = '#57b06a';
+    for (const dx of [32, 39, 46]) { circle(ctx, dx * build, 13, 5); ctx.fill(); }
+  } else if (cust.type === 'driver') {
+    // driving cap brim + key ring at the belt
+    ctx.fillStyle = '#3a3f4e';
+    ellipse(ctx, 8, -68, 17, 4.6); ctx.fill();
+    ctx.strokeStyle = '#c9a86a'; ctx.lineWidth = 2;
+    circle(ctx, 24 * build, 34, 5); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(27 * build, 38); ctx.lineTo(32 * build, 45); ctx.stroke();
+  } else if (cust.type === 'couple') {
+    ctx.fillStyle = 'rgba(255,143,179,0.9)';
+    ctx.save(); ctx.translate(34 * build, -6); ctx.rotate(0.12);
+    ctx.beginPath(); ctx.moveTo(0, 7);
+    ctx.bezierCurveTo(-11, -3, -6, -12, 0, -6);
+    ctx.bezierCurveTo(6, -12, 11, -3, 0, 7); ctx.fill(); ctx.restore();
+  } else if (cust.type === 'grandpa') {
+    ctx.strokeStyle = '#8a5a34'; ctx.lineWidth = 3.4; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.arc(40 * build, 8, 7, Math.PI * 0.9, Math.PI * 1.9); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(40 * build, 12); ctx.lineTo(42 * build, 78); ctx.stroke();
+  } else if (cust.type === 'tourist') {
+    // camera on a strap, map corner in hand
+    ctx.strokeStyle = 'rgba(30,24,40,0.8)'; ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.moveTo(-13, -24); ctx.lineTo(8, 2); ctx.lineTo(20, -18); ctx.stroke();
+    ctx.fillStyle = '#26222e'; rr(ctx, -3, 0, 24, 16, 3); ctx.fill();
+    ctx.fillStyle = '#6d93a5'; circle(ctx, 9, 8, 5.4); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.lineWidth = 1.4; circle(ctx, 9, 8, 5.4); ctx.stroke();
+  } else if (cust.type === 'worker') {
+    ctx.fillStyle = '#c9553e'; rr(ctx, 26 * build, 18, 24, 17, 3); ctx.fill();
+    ctx.strokeStyle = '#7a2c1e'; ctx.lineWidth = 2; rr(ctx, 26 * build, 18, 24, 17, 3); ctx.stroke();
+    ctx.beginPath(); ctx.arc(38 * build, 18, 7, Math.PI, 0); ctx.stroke();
   } else if (cust.type === 'critic') {
+    // notebook in the free hand: every bite is being scored
+    ctx.fillStyle = '#f4ecd8'; rr(ctx, -46 * build, 10, 19, 25, 2.5); ctx.fill();
+    ctx.strokeStyle = '#5a3a6e'; ctx.lineWidth = 2; rr(ctx, -46 * build, 10, 19, 25, 2.5); ctx.stroke();
+    ctx.strokeStyle = 'rgba(90,58,110,0.6)'; ctx.lineWidth = 1.4;
+    for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.moveTo(-42 * build, 17 + i * 6); ctx.lineTo(-31 * build, 17 + i * 6); ctx.stroke(); }
     ctx.strokeStyle = '#ffd93d'; ctx.lineWidth = 3; ctx.lineCap = 'round';
     const tapPen = Math.max(0, Math.sin(t * 7 + look)) * 4;
     ctx.beginPath(); ctx.moveTo(34 * build, 28); ctx.lineTo(44 * build, 12 - tapPen); ctx.stroke();
@@ -606,6 +765,12 @@ export function drawPerson(ctx, x, y, s, cust, t) {
   faceGrad.addColorStop(1, 'rgba(255,205,140,0.22)');
   ctx.fillStyle = faceGrad;
   ctx.fillRect(-21, hy - 24, 42, 48);
+  // cheek warmth + nose bridge shade: the face has planes, not a flat disc
+  ctx.fillStyle = 'rgba(232,130,110,0.20)';
+  ellipse(ctx, -12, hy + 8, 6.5, 4); ctx.fill();
+  ellipse(ctx, 12, hy + 8, 6.5, 4); ctx.fill();
+  ctx.fillStyle = 'rgba(120,70,45,0.16)';
+  ellipse(ctx, 0, hy + 12, 3.2, 5); ctx.fill();
   ctx.restore();
   ctx.strokeStyle = 'rgba(24,14,30,0.8)'; ctx.lineWidth = 2.2;
   ellipse(ctx, 0, hy, 21, 24); ctx.stroke();
@@ -617,8 +782,29 @@ export function drawPerson(ctx, x, y, s, cust, t) {
   ctx.fillStyle = 'rgba(255,120,110,0.35)';
   circle(ctx, -13, hy + 8, 5); ctx.fill();
   circle(ctx, 13, hy + 8, 5); ctx.fill();
+  // forehead lantern highlight + nose-bridge shade: face has planes, not a disc
+  ctx.fillStyle = 'rgba(255,236,205,0.28)';
+  ellipse(ctx, 6, hy - 13, 9, 6); ctx.fill();
+  ctx.strokeStyle = 'rgba(150,90,55,0.4)'; ctx.lineWidth = 1.5; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(1.5, hy - 2); ctx.quadraticCurveTo(3, hy + 4, 0.5, hy + 7); ctx.stroke();
+  // earring + necklace pendant by look: jewellery catches the lantern light
+  if (cust.type !== 'boss' && hash(look + 31) > 0.4) {
+    ctx.fillStyle = '#ffd93d';
+    circle(ctx, -21.5, hy + 10, 2.4); ctx.fill();
+    circle(ctx, 21.5, hy + 10, 2.4); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,217,61,0.75)'; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.arc(0, hy + 20, 11, Math.PI * 0.18, Math.PI * 0.82); ctx.stroke();
+    ctx.fillStyle = `hsl(${(cust.hue ?? 200) + 180} 70% 62%)`;
+    circle(ctx, 0, hy + 31, 3.2); ctx.fill();
+    ctx.strokeStyle = 'rgba(24,14,30,0.6)'; ctx.lineWidth = 1;
+    circle(ctx, 0, hy + 31, 3.2); ctx.stroke();
+  }
   // hair / hat by look
   const style = Math.floor(hash(look + 4) * 5);
+  // hair side volume shadow under the cap line, both sides of the face
+  ctx.fillStyle = 'rgba(20,12,18,0.20)';
+  ellipse(ctx, -19, hy - 6, 4.6, 13); ctx.fill();
+  ellipse(ctx, 19, hy - 6, 4.6, 13); ctx.fill();
   ctx.fillStyle = hair;
   if (cust.type === 'boss') {
     ctx.fillStyle = '#22335c';
@@ -681,13 +867,18 @@ export function drawPerson(ctx, x, y, s, cust, t) {
       circle(ctx, 7.7 + gaze, hy + 0.1, 0.9); ctx.fill();
     }
   }
-  // nose + hair shine, same warm light on every face
+  // cheek contour + nose + hair shine, same warm light on every face
+  ctx.strokeStyle = 'rgba(150,90,60,0.30)'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(-7, hy + 7, 9, Math.PI * 0.15, Math.PI * 0.62); ctx.stroke();
+  ctx.beginPath(); ctx.arc(7, hy + 7, 9, Math.PI * 0.38, Math.PI * 0.85); ctx.stroke();
   ctx.strokeStyle = 'rgba(150,90,60,0.65)'; ctx.lineWidth = 1.7;
   ctx.beginPath(); ctx.moveTo(1.5, hy + 3); ctx.quadraticCurveTo(3.4, hy + 7, 0.6, hy + 8.4); ctx.stroke();
   ctx.strokeStyle = 'rgba(255,225,180,0.5)'; ctx.lineWidth = 2.4;
   ctx.beginPath(); ctx.arc(0, hy - 4, 18, Math.PI * 1.18, Math.PI * 1.52); ctx.stroke();
   // hair strands following the head curve
   // hair sheen band: one glossy sweep, same lantern light as the face
+  ctx.fillStyle = 'rgba(255,235,205,0.20)';
+  ellipse(ctx, -7, hy - 17, 10, 4.6); ctx.fill(); // hair volume sheen
   ctx.strokeStyle = 'rgba(255,230,190,0.55)'; ctx.lineWidth = 3.2; ctx.lineCap = 'round';
   ctx.beginPath(); ctx.arc(0, hy - 5, 17.5, Math.PI * 1.24, Math.PI * 1.58); ctx.stroke();
   ctx.strokeStyle = 'rgba(255,235,200,0.28)'; ctx.lineWidth = 1.3;
@@ -732,9 +923,17 @@ export function drawSteam(ctx, x, y, w, t, strength = 1) {
     const sx = x + (hash(i + 40) - 0.5) * w * 0.72 + Math.sin(t * 2 + i * 2.4) * 7 * f;
     const sy = y - f * 74;
     const r = 7 + f * 17;
-    ctx.fillStyle = `rgba(255,244,228,${(1 - f) * 0.19 * strength})`;
+    const sg = ctx.createRadialGradient(sx, sy, 1, sx, sy, r);
+    sg.addColorStop(0, `rgba(255,250,238,${(1 - f) * 0.42 * strength})`);
+    sg.addColorStop(0.62, `rgba(255,240,220,${(1 - f) * 0.16 * strength})`);
+    sg.addColorStop(1, 'rgba(255,240,220,0)');
+    ctx.fillStyle = sg;
     circle(ctx, sx, sy, r); ctx.fill();
     circle(ctx, sx + r * 0.55, sy + 3, r * 0.7); ctx.fill();
+    ctx.strokeStyle = `rgba(255,248,235,${(1 - f) * 0.38 * strength})`;
+    ctx.lineWidth = 2.2; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(sx - 4, sy + 10);
+    ctx.quadraticCurveTo(sx + 6, sy - 4, sx - 3, sy - 16); ctx.stroke();
   }
   ctx.restore();
 }
@@ -776,6 +975,8 @@ export function drawPot(ctx, laneId, x, y, w, t, heat, closed) {
     ctx.quadraticCurveTo(cx, y + 66, x + w - 4, y);
     ctx.quadraticCurveTo(cx, y + 17, x + 4, y);
     ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,220,170,0.65)'; ctx.lineWidth = 2.4;
+    ctx.beginPath(); ctx.moveTo(x + 14, y + 8); ctx.quadraticCurveTo(cx - 30, y + 34, cx - 58, y + 12); ctx.stroke();
     ctx.strokeStyle = '#14151b'; ctx.lineWidth = 5; ctx.lineCap = 'round';
     ctx.beginPath(); ctx.moveTo(x + w - 6, y + 2); ctx.lineTo(x + w + 26, y - 12); ctx.stroke();
     ctx.fillStyle = '#8a5a34'; circle(ctx, x + w + 28, y - 13, 5); ctx.fill();

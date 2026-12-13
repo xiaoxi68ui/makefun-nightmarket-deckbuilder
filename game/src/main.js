@@ -13,9 +13,10 @@ import {
 import { CARDS, RELICS, NODE_TYPES } from './data.js';
 import {
   W, H, drawBattle, drawMap, drawChoiceCards, drawCard, drawTopBar, drawRelics,
-  handRects, potRect, customerPos, mapNodePos, drawAtlas, END_TURN_RECT, PAUSE_RECT, MUTE_RECT,
-  text, wrapText, panel, drawButton, QUANTITY_LABEL, TITLE_LINE, BANNER_Y, settlementSummary,
-  drawPosterCover, drawRelicChoice,
+  handRects, potRect, potHitRect, customerHitRect, intentHitRect, fusionPreviewRect,
+  customerPos, mapNodePos, drawAtlas, END_TURN_RECT, PAUSE_RECT, MUTE_RECT,
+  text, wrapText, panel, drawButton, QUANTITY_LABEL, quantityLabelFor, runStops, TITLE_LINE, BANNER_Y, settlementSummary,
+  drawPosterCover, drawRelicChoice, deckOverlayLayout,
 } from './render.js';
 import { drawBackground, drawNeonSign, drawLantern, drawPerson, rr, circle } from './art.js';
 import { drawIcon } from './icons.js';
@@ -24,11 +25,19 @@ import { initAudio, toggleMute, isMuted, sfx } from './audio.js';
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 const statusEl = document.getElementById('status');
-canvas.width = W;
-canvas.height = H;
+// Backing store follows the display (capped at 2x): large/high-DPI
+// screens stay sharp while all layout/hit math stays in 1280x720.
+const DPR = Math.min(2, window.devicePixelRatio || 1);
+canvas.width = W * DPR;
+canvas.height = H * DPR;
 
 const SAVE_KEY = 'three-lanterns-save-v1';
 const params = new URLSearchParams(location.search);
+// Blocked storage (sandboxed iframe, cookies off) must never stop the
+// game from loading: every read goes through this guard.
+function storageGet(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
 
 const G = {
   screen: 'title', // title | map | battle | reward | shop | shelter | regular | end
@@ -40,8 +49,9 @@ const G = {
   paused: false, help: false, atlas: false, deckView: null, // deckView: null | 'view' | 'remove' | 'upgrade'
   deckReturn: null,
   floaters: [], particles: [], flyers: [], shake: 0, banner: null,
-  t: 0, muted: false, endInfo: null,
-  hasSave: !!localStorage.getItem(SAVE_KEY),
+  lastClick: null, transitionAt: -9, lastEndTurnAt: -9, deckFocus: 0, // double-click fallthrough guard
+  t: 0, muted: false, endInfo: null, coach: 0,
+  hasSave: !!storageGet(SAVE_KEY),
 };
 
 // ---------------------------------------------------------------- utilities
@@ -72,7 +82,11 @@ function flyCard(inst, from, to) {
   G.flyers.push({ inst: { ...inst }, x0: from.x, y0: from.y, x1: to.x, y1: to.y, age: 0, life: 0.46 });
 }
 function save() {
-  if (G.run && !G.run.over) {
+  // Checkpoint saves only, on the map between stops. Saving mid-node
+  // (battle / shop / reward) used to record the node as already visited,
+  // so Continue silently skipped it; now quitting mid-node replays that
+  // stop from the same checkpoint instead.
+  if (G.run && !G.run.over && G.screen === 'map') {
     try { localStorage.setItem(SAVE_KEY, serializeRun(G.run)); G.hasSave = true; } catch { /* private mode */ }
   }
 }
@@ -85,6 +99,8 @@ function inRect(mx, my, r) { return mx >= r.x && mx <= r.x + r.w && my >= r.y &&
 // ---------------------------------------------------------------- run flow
 function startRun(seed, heat, quick) {
   G.run = newRun(seed, heat, quick);
+  // First-night coach: three steps, once ever, never in screenshots.
+  try { G.coach = localStorage.getItem('three-lanterns-coach-v1') ? 0 : 1; } catch { G.coach = 1; }
   G.battle = null;
   G.screen = 'map';
   G.sel = null;
@@ -92,6 +108,7 @@ function startRun(seed, heat, quick) {
   say('One night, one stall, three lanterns. Pick the first room.');
 }
 function chooseNode(node) {
+  G.transitionAt = G.t;
   const run = G.run;
   run.tier = node.tier;
   run.visited.push(`${node.tier}:${node.idx}`);
@@ -107,6 +124,7 @@ function chooseNode(node) {
   } else {
     G.battle = startBattle(run, node);
     G.screen = 'battle';
+    if (G.coach === 1) G.coach = 2;
     if (G.battle.event) say(`${G.battle.event.title} — ${G.battle.event.text}`, 4.2);
     else if (node.type === 'boss') say('The Dawn Inspector is here. Pass all three phases!', 3.6);
     else say(`Serve ${G.battle.quota} customers. Fuse two ingredients in a pot to grow your menu.`, 3.6);
@@ -114,6 +132,7 @@ function chooseNode(node) {
   save();
 }
 function afterNode() {
+  G.transitionAt = G.t; // a double-click must not fall through onto the map
   G.battle = null;
   G.reward = null;
   G.shop = null;
@@ -125,6 +144,8 @@ function afterNode() {
 function battleFinished() {
   const { run, battle } = G;
   if (!battle || !battle.result) return; // stale timers must never settle a live battle
+  if (G.coach) { G.coach = 0; try { localStorage.setItem('three-lanterns-coach-v1', '1'); } catch { /* private mode */ } }
+  G.transitionAt = G.t;
   collectDeckAfterBattle(run, battle);
   if (battle.result === 'lost') {
     G.endInfo = { won: false, reason: run.over || 'The night ends early.' };
@@ -184,7 +205,14 @@ function handleEvents(events) {
       floater(640, 250, `${ev.name} pays ${ev.pay}g`, '#ffd93d', 22);
       burst(640, 300, 'coin', 12);
       sfx.coin();
+    } else if (ev.kind === 'tax') {
+      floater(640, 250, ev.short ? `Ledger tax: -${ev.tax}g · Rep -2` : 'Ledger tax: -6g',
+        ev.short ? '#c47a68' : '#ffd93d', 21);
+      say(ev.short ? `Ledger audit: paid ${ev.tax} of 6 gold; shortfall costs 2 Reputation.`
+        : 'Ledger audit: 6 gold tax paid.');
+      sfx.coin();
     } else if (ev.kind === 'fuse') {
+      if (G.coach === 3) G.coach = 4; // cooking by pot click advances the coach too
       const r = potRect(ev.pot);
       G.banner = { text: 'FUSION!', sub: ev.dish ? `${ev.dish.dishName} · SERVE ${ev.dish.dishServe} joins your deck` : '', born: G.t, until: G.t + 2.0 };
       burst(r.cx, r.y - 20, 'flame', 20); burst(r.cx, r.y - 24, 'ring', 16); burst(r.cx, r.y - 30, 'bubble', 12);
@@ -222,9 +250,12 @@ function handleEvents(events) {
   }
   if (G.battle && G.battle.result) {
     const finished = G.battle;
-    setTimeout(() => {
-      if (G.screen === 'battle' && G.battle === finished && finished.result) battleFinished();
-    }, 900);
+    const settle = () => {
+      if (G.screen !== 'battle' || G.battle !== finished || !finished.result) return;
+      if (G.paused) { setTimeout(settle, 300); return; } // settle waits out the pause overlay
+      battleFinished();
+    };
+    setTimeout(settle, 900);
   }
 }
 
@@ -236,13 +267,14 @@ function tryPlay(handIdx, target) {
   if (target.type === 'customer') { const pos = customerPos(G.battle, target.idx); to = { x: pos.x, y: pos.y - 20 }; }
   if (target.type === 'pot') { const r = potRect(target.idx); to = { x: r.cx, y: r.y + 12 }; }
   const res = playCard(G.run, G.battle, handIdx, target);
-  if (res.ok) { flyCard(inst, from, to); sfx.whoosh(); }
+  if (res.ok) { flyCard(inst, from, to); sfx.whoosh(); if (G.coach === 3) G.coach = 4; }
   if (!res.ok) { say(res.why); sfx.refused(); return false; }
   G.sel = null;
   handleEvents(res.events);
   return true;
 }
 function selectCard(i) {
+  if (!G.battle || !cardDef(G.battle.hand[i])) { G.sel = null; return; }
   if (G.sel === i) {
     // Second click on a self-target card plays it.
     const inst = G.battle.hand[i];
@@ -255,22 +287,26 @@ function selectCard(i) {
     return;
   }
   G.sel = i;
+  if (G.coach === 2) G.coach = 3;
   sfx.select();
   const inst = G.battle.hand[i];
   const def = cardDef(inst);
   if (def.kind === 'ingredient') say(`${def.name}: click a customer to serve ${serveValue(inst)}, or a pot to fuse.`);
   else if (def.kind === 'signature') say(`${def.name}: click a customer to serve ${serveValue(inst)}.`);
   else if (def.kind === 'seasoning') say(`${def.name}: click a pot to season it.`);
-  else if (def.kind === 'equipment') say(`${def.name}: click it again to install.`);
+  else if (def.kind === 'equipment') say(G.battle.powers?.[inst.id] ? `${def.name} is already installed.` : `${def.name}: click it again to install.`);
   else say(`${def.name}: ${def.text}`);
 }
 function doEndTurn() {
   if (!G.battle || G.battle.result) return;
+  if (G.t - G.lastEndTurnAt < 0.45) return; // double-tap must not drain two turns
+  G.lastEndTurnAt = G.t;
   G.sel = null;
   const events = endTurn(G.run, G.battle);
   handleEvents(events);
+  if (G.coach === 4) { G.coach = 0; try { localStorage.setItem('three-lanterns-coach-v1', '1'); } catch { /* private mode */ } }
   sfx.bell();
-  say(`Turn ${G.battle.turn}. Flame refilled; kept cards fermented.`);
+  if (!G.battle.result) say(`Turn ${G.battle.turn}. Flame refilled; kept cards fermented.`);
 }
 
 // ---------------------------------------------------------------- screens: title
@@ -297,7 +333,7 @@ function drawTitle(ctx) {
   drawPerson(ctx, 196, 442, 1.18, demo[0], G.t);
   drawPerson(ctx, 1084, 442, 1.18, demo[2], G.t);
   drawPerson(ctx, 300, 486, 0.95, demo[1], G.t);
-  drawNeonSign(ctx, 640, 128, G.t);
+  drawNeonSign(ctx, 640, 88, G.t); // sign rides above the title: the two never print over each other
   text(ctx, TITLE_LINE, 640, 196, 46, '#ffe9bf');
   panel(ctx, 262, 218, 756, 32, 'rgba(18,13,40,0.78)', 'rgba(255,190,120,0.25)');
   text(ctx, QUANTITY_LABEL, 640, 235, 17,
@@ -344,13 +380,13 @@ function drawHelp(ctx) {
     ['🍳 Fuse', 'Play two ingredients into the same Wok / Grill / Dessert pot, then click the pot (1 Flame) to cook. The fused dish becomes a NEW card in your discard, shuffled back into your deck — and stays in your menu all night. Lane tags and named recipes make bigger dishes.'],
     ['🫙 Ferment', 'You do not discard your hand. Kept cards ferment +1 serve each turn, but you only draw back up to 5 — hoarding power costs fresh draws.'],
     ['🃏 Cards', 'Ingredients serve or fuse. Fire bends tempo. Seasoning boosts a pot. Signature dishes serve big. Equipment powers last the shift. Critics and the final boss phase accept only fused/signature dishes.'],
-    ['🗺 Between shifts', 'Pick 1 of 3 cards after a shift. Markets sell cards and remove/upgrade. Shelters rest. Challenges award relics.'],
-    ['⌨ Controls', 'Click/tap card → click target. Keys 1-9 pick a card, Q/W/E pots, Z/X/C customers, Space end turn, D deck, P pause, M mute, Esc deselect.'],
+    ['🗺 Between', 'Pick 1 of 3 cards after a shift. Markets sell cards and remove/upgrade. Shelters rest. Challenges award relics.'],
+    ['⌨ Controls', 'Click/tap card → click target. Keys 1-9/0 or Tab pick a card, Q/W/E pots (cook/reclaim when no card is picked), Z/X/C customers, Space end turn, 1-3 choose rewards/rooms, D deck, A atlas, P pause, M mute, Esc back.'],
   ];
   let y = 140;
   for (const [title, body] of rows) {
     text(ctx, title, 286, y, 15, '#ffd93d', 'left');
-    const n = wrapText(ctx, body, 420, y, 580, 18, 13.5, 'rgba(242,233,255,0.94)', 'left', 600);
+    const n = wrapText(ctx, body, 438, y, 562, 18, 13.5, 'rgba(242,233,255,0.94)', 'left', 600);
     y += Math.max(30, n * 18 + 12);
   }
   drawButton(ctx, { x: 540, y: 592, w: 200, h: 44 }, 'Back', { hover: G.hover === 'helpBack', primary: true });
@@ -361,11 +397,11 @@ function drawPause(ctx) {
   ctx.fillRect(0, 0, W, H);
   panel(ctx, 440, 196, 400, 328, 'rgba(22,17,46,0.98)');
   text(ctx, 'PAUSED', 640, 244, 30, '#ffe9bf');
-  text(ctx, 'The lanterns wait for you.', 640, 278, 14, 'rgba(242,233,255,0.85)', 'center', 600);
+  text(ctx, 'Quitting replays this stop from the last checkpoint.', 640, 278, 14, 'rgba(242,233,255,0.85)', 'center', 600);
   const btns = [
     ['resume', '▶ Resume', 306, true],
     ['helpFromPause', '? How to Play', 368, false],
-    ['quitTitle', '⌂ Save & Title', 430, false],
+    ['quitTitle', '⌂ Quit · Checkpoint', 430, false],
   ];
   for (const [id, label, y, primary] of btns) {
     drawButton(ctx, { x: 500, y, w: 280, h: 48 }, label, { hover: G.hover === id, primary, size: 17 });
@@ -378,18 +414,18 @@ function drawDeckOverlay(ctx) {
   ctx.fillRect(0, 0, W, H);
   const mode = G.deckView;
   const title = mode === 'remove' ? 'REMOVE A CARD FROM YOUR MENU' :
-    mode === 'upgrade' ? 'UPGRADE A CARD (+3 serve)' : `YOUR MENU-DECK (${run.deck.length} cards)`;
+    mode === 'upgrade' ? 'UPGRADE A CARD (serve +3 · pot +2 · utility -1 Flame)' : `YOUR MENU-DECK (${run.deck.length} cards)`;
   text(ctx, title, 640, 62, 25, '#ffe9bf');
   text(ctx, mode === 'view' ? 'Fused dishes you cooked stay here all night. Esc / click outside to close.'
-    : 'Click a card to choose it. Esc to cancel.', 640, 90, 13.5, 'rgba(242,233,255,0.85)', 'center', 600);
+    : 'Click a card to choose it, or cancel — no keyboard needed.', 640, 90, 13.5, 'rgba(242,233,255,0.85)', 'center', 600);
+  drawButton(ctx, DECK_CANCEL_RECT,
+    mode === 'view' ? '✕ Close' : (G.deckReturn === 'shelter' || G.deckReturn === 'regular')
+      ? '✕ Cancel · forfeit stop' : '✕ Cancel',
+    { hover: G.hover === 'deckCancel', size: 14 });
   const cards = run.deck;
-  const cols = Math.min(8, Math.max(4, Math.ceil(Math.sqrt(cards.length * 1.6))));
-  const w = 118, h = 164;
-  const rows = Math.ceil(cards.length / cols);
-  const x0 = (W - cols * (w + 14)) / 2;
-  const y0 = Math.max(112, (H - rows * (h + 14)) / 2 + 30);
+  const { cols, w, h, gap, x0, y0 } = deckOverlayLayout(cards.length);
   G.deckRects = cards.map((inst, i) => ({
-    x: x0 + (i % cols) * (w + 14), y: y0 + Math.floor(i / cols) * (h + 14), w, h, uid: inst.uid,
+    x: x0 + (i % cols) * (w + gap), y: y0 + Math.floor(i / cols) * (h + gap), w, h, uid: inst.uid,
   }));
   cards.forEach((inst, i) => {
     const r = G.deckRects[i];
@@ -412,7 +448,7 @@ function choiceButtons() {
 function drawChoiceScreen(ctx, title, cn, body, choices) {
   drawBackground(ctx, W, H, G.t, { dim: 0.4, calm: true });
   text(ctx, title, 640, 104, 34, '#ffe9bf');
-  text(ctx, QUANTITY_LABEL, 640, 134, 17, '#ffd93d');
+  text(ctx, quantityLabelFor(G.run), 640, 134, 17, '#ffd93d');
   text(ctx, cn, 640, 162, 15, 'rgba(255,220,190,0.85)', 'center', 600);
   wrapText(ctx, body, 640, 204, 820, 22, 15.5, 'rgba(242,233,255,0.94)', 'center', 600);
   choiceButtons().forEach((r, i) => {
@@ -427,6 +463,7 @@ function drawChoiceScreen(ctx, title, cn, body, choices) {
   drawTopBar(ctx, G);
 }
 
+const DECK_CANCEL_RECT = { x: 1020, y: 34, w: 220, h: 44 };
 const END_AGAIN_RECT = { x: 446, y: 612, w: 210, h: 50 };
 const END_TITLE_RECT = { x: 676, y: 612, w: 210, h: 50 };
 
@@ -444,7 +481,7 @@ function drawEnd(ctx) {
   }
   text(ctx, endInfo.won ? 'DAWN — PERMIT APPROVED' : 'THE STALL GOES DARK', 640, 84, 40,
     endInfo.won ? '#ffe9bf' : '#ffb3ab');
-  text(ctx, QUANTITY_LABEL, 640, 116, 19, '#ffd93d');
+  text(ctx, quantityLabelFor(run), 640, 116, 19, '#ffd93d');
 
   // the inspector, close up: delighted stamp-bearer or stern closer
   drawPerson(ctx, 232, 442, 2.22, {
@@ -567,7 +604,7 @@ function drawEnd(ctx) {
   }
   // the stamp itself, slammed across the ledger (the one bright focal)
   ctx.save();
-  ctx.translate(900, 234);
+  ctx.translate(904, 222);
   ctx.rotate(-0.21);
   ctx.globalAlpha = 0.92;
   ctx.strokeStyle = endInfo.won ? '#3fae62' : '#c73e2e';
@@ -600,6 +637,7 @@ const SKIP_RECT = { x: 540, y: 516, w: 200, h: 48 };
 
 // ---------------------------------------------------------------- render loop
 function render() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   ctx.save();
   if (G.shake > 0.1) {
     ctx.translate((Math.random() - 0.5) * G.shake, (Math.random() - 0.5) * G.shake);
@@ -626,7 +664,7 @@ function render() {
       const cost = { shopRemove: 40, shopUpgrade: 35, shopFresh: 25 }[b.id];
       drawButton(ctx, b.rect, b.label, {
         hover: G.hover === b.id, primary: b.primary, quiet: b.quiet, sub: b.sub, size: 15,
-        disabled: cost != null && G.run.gold < cost,
+        disabled: (cost != null && G.run.gold < cost) || (b.id === 'shopFresh' && G.run.fresh >= G.run.maxFresh), // never sell freshness into a full pantry
       });
     }
   } else if (G.screen === 'shelter') {
@@ -708,12 +746,28 @@ function render() {
   ctx.globalAlpha = 1;
   ctx.restore();
 
+  if (G.coach && !G.shot && (G.screen === 'map' || G.screen === 'battle')) drawCoach(ctx);
   if (G.atlas) drawAtlas(ctx, G);
   if (G.deckView) drawDeckOverlay(ctx);
   if (G.help) drawHelp(ctx);
   if (G.paused) drawPause(ctx);
 }
 
+// Three-step first-night coach bar: pick a room -> pick a card ->
+// click a customer or pot -> end turn and kept cards ferment.
+function drawCoach(ctx) {
+  const steps = [
+    '1/3  Pick a glowing room on the gold road',
+    '2/3  Pick a card from your hand',
+    '3/3  Click a customer to serve, or a pot to fuse',
+    'End the turn: kept cards FERMENT and grow stronger',
+  ];
+  const label = steps[Math.min(3, G.coach - 1)];
+  ctx.font = '800 16px "Trebuchet MS", Verdana, sans-serif';
+  const w = ctx.measureText(label).width + 56;
+  panel(ctx, (W - w) / 2, G.screen === 'map' ? 150 : 56, w, 38, 'rgba(52,34,8,0.96)', '#ffd93d');
+  text(ctx, label, W / 2, (G.screen === 'map' ? 150 : 56) + 20, 16, '#ffe9bf', 'center', 800);
+}
 let lastTs = performance.now();
 function frame(ts) {
   const dt = Math.min(0.05, (ts - lastTs) / 1000);
@@ -735,8 +789,8 @@ function frame(ts) {
     G.shake = Math.max(0, G.shake - dt * 14);
     if (G.message && G.t > G.messageUntil) G.message = '';
   }
-  render();
-  requestAnimationFrame(frame);
+  requestAnimationFrame(frame); // a render error must never freeze the game
+  try { render(); } catch (err) { console.error(err); }
 }
 
 // ---------------------------------------------------------------- input
@@ -750,15 +804,31 @@ function toGameCoords(e) {
   };
 }
 
+// Cancelling a shelter/regular remove-or-upgrade forfeits that stop:
+// backing out must not reopen the choice screen for a different reward
+// (pick upgrade, Esc, pick rest was a free re-roll). Shop cancels return
+// to the shop, where nothing was charged yet.
+function cancelDeckPick() {
+  const back = G.deckReturn;
+  const wasChoice = G.deckView === 'remove' || G.deckView === 'upgrade';
+  G.deckView = null;
+  G.deckReturn = null;
+  G.hoverCard = null;
+  if (wasChoice && (back === 'shelter' || back === 'regular')) {
+    say('You wave the offer off and move on.');
+    afterNode();
+    save();
+  }
+}
+
 function deckPick(uid) {
   const run = G.run;
   if (G.deckView === 'remove') {
-    if (G.deckReturn === 'shop') {
-      if (run.gold < 40) { say('Not enough gold.'); return; }
-      run.gold -= 40;
-    }
+    if (run.deck.length <= 5) { say('Keep at least 5 cards on the menu.'); return; }
+    if (G.deckReturn === 'shop' && run.gold < 40) { say('Not enough gold.'); return; }
     const inst = run.deck.find((c) => c.uid === uid);
-    removeCardFromDeck(run, uid);
+    if (!removeCardFromDeck(run, uid)) { say('That card stays on the menu.'); return; }
+    if (G.deckReturn === 'shop') run.gold -= 40; // charged only on a real removal
     say(`Removed ${inst ? cardDef(inst).name : 'card'} from your menu.`);
     sfx.buy();
   } else if (G.deckView === 'upgrade') {
@@ -767,7 +837,7 @@ function deckPick(uid) {
       if (!upgradeCardInDeck(run, uid)) { say('Already upgraded.'); return; }
       run.gold -= 35;
     } else if (!upgradeCardInDeck(run, uid)) { say('Already upgraded.'); return; }
-    say('Card upgraded: +3 serve (signatures also cost less).');
+    say('Card upgraded: serve +3, pot bonus +2, utility and pricey signatures cost 1 Flame less.');
     sfx.buy();
   }
   const back = G.deckReturn;
@@ -778,8 +848,42 @@ function deckPick(uid) {
   save();
 }
 
+// Clicking a pot (or its fusion preview) with no pot-target card picked
+// cooks a full pot, reclaims a lone ingredient, or explains the lane.
+function potAction(i) {
+  const battle = G.battle;
+  if (!battle || battle.result) return;
+  const pot = battle.pots[i];
+  if (pot.items.length === 2) {
+    const res = cookPot(G.run, battle, i, false);
+    if (!res.ok) { say(res.why); sfx.refused(); }
+    else handleEvents(res.events);
+  } else if (pot.items.length === 1) {
+    if (reclaimPot(battle, i)) { say('Ingredient back in hand.'); sfx.draw(); }
+    else say('That lane is closed this shift.');
+  } else {
+    say(`${['Wok', 'Grill', 'Dessert'][i]} pot: play two ingredients here, then click to cook and fuse them.`);
+  }
+}
+function customerAction(i) {
+  const battle = G.battle;
+  if (!battle || battle.result || !battle.customers[i]) return;
+  if (G.sel != null) tryPlay(G.sel, { type: 'customer', idx: i });
+  else {
+    const c = battle.customers[i];
+    say(`${c.name}: wants ${c.craving.toUpperCase()}, patience ${c.patience}, pays ${c.pay}g${c.critic ? ' — dishes only!' : ''}.`);
+  }
+}
+
 function onClick(mx, my) {
   initAudio();
+  // Double-click fallthrough: the click that caused a screen transition
+  // must not land again on the new screen (relic pick -> card pick,
+  // reward skip -> map room). Only a near-identical repeat right after
+  // the transition is eaten; deliberate fast clicks elsewhere pass.
+  if (G.lastClick && G.transitionAt - G.lastClick.t < 0.05 && G.t - G.transitionAt < 0.3
+    && Math.hypot(mx - G.lastClick.x, my - G.lastClick.y) < 64) return;
+  G.lastClick = { x: mx, y: my, t: G.t };
   if (G.atlas) { G.atlas = false; sfx.click(); return; }
   if (G.help) {
     if (inRect(mx, my, { x: 540, y: 592, w: 200, h: 44 })) { G.help = false; sfx.click(); }
@@ -789,15 +893,18 @@ function onClick(mx, my) {
     if (inRect(mx, my, { x: 500, y: 306, w: 280, h: 48 })) G.paused = false;
     else if (inRect(mx, my, { x: 500, y: 368, w: 280, h: 48 })) { G.paused = false; G.help = true; }
     else if (inRect(mx, my, { x: 500, y: 430, w: 280, h: 48 })) {
-      save(); G.paused = false; G.screen = 'title'; G.battle = null;
+      G.paused = false;
+      if (G.battle?.result) battleFinished(); // a decided shift settles; quitting cannot escape it
+      else { save(); G.screen = 'title'; G.battle = null; }
     }
     sfx.click();
     return;
   }
   if (G.deckView) {
+    if (inRect(mx, my, DECK_CANCEL_RECT)) { cancelDeckPick(); sfx.click(); return; }
     const hit = (G.deckRects || []).find((r) => inRect(mx, my, r));
     if (hit && G.deckView !== 'view') deckPick(hit.uid);
-    else if (G.deckView === 'view') { G.deckView = null; G.hoverCard = null; }
+    else if (!hit) cancelDeckPick(); // touch: outside tap cancels/closes, never a forced pick
     return;
   }
   // top bar buttons on in-run screens
@@ -814,8 +921,18 @@ function onClick(mx, my) {
       if (b.id === 'new') startRun(G.seed, G.heat, G.quick);
       else if (b.id === 'help') G.help = true;
       else if (b.id === 'continue') {
-        const run = deserializeRun(localStorage.getItem(SAVE_KEY) || '');
-        if (run) { G.run = run; G.battle = null; G.screen = 'map'; say('Welcome back to the stall.'); }
+        const run = deserializeRun(storageGet(SAVE_KEY) || '');
+        if (run && run.over) {
+          // Saved after the night already ended (pause-quit in the settle
+          // window): show the ending, never a dead map.
+          G.run = run; G.battle = null;
+          G.endInfo = { won: false, reason: run.over };
+          G.screen = 'end'; clearSave();
+        } else if (run) {
+          G.run = run; G.battle = null; G.screen = 'map';
+          G.heat = run.heat; G.quick = run.quick; G.seed = run.seed; // title settings follow the save
+          say('Welcome back to the stall.');
+        }
         else { clearSave(); say('Save was unreadable — start a new night.'); }
       }
       return;
@@ -841,22 +958,29 @@ function onClick(mx, my) {
 
   if (G.screen === 'battle') {
     const battle = G.battle;
+    if (battle.result) return; // settle window: the shift is already decided
+    if (G.message && G.messageRect && inRect(mx, my, G.messageRect)) return; // message panel swallows its own clicks
     if (inRect(mx, my, END_TURN_RECT)) { doEndTurn(); return; }
+    const selDef = G.sel != null && cardDef(battle.hand[G.sel]) ? cardDef(battle.hand[G.sel]) : null;
+    const potTarget = selDef && (selDef.kind === 'ingredient' || selDef.kind === 'seasoning'
+      || battle.hand[G.sel].id === 'highheat' || battle.hand[G.sel].id === 'woktoss');
+    // Fusion previews act on their pot; intent cards act on their customer.
+    for (let i = 0; i < 3; i++) {
+      if (battle.pots[i].items.length === 2 && inRect(mx, my, fusionPreviewRect(i))) {
+        if (potTarget) tryPlay(G.sel, { type: 'pot', idx: i });
+        else potAction(i);
+        return;
+      }
+    }
+    for (let i = 0; i < battle.customers.length; i++) {
+      if (inRect(mx, my, intentHitRect(battle, i))) { customerAction(i); return; }
+    }
     // A selected pot-target card: the pot wins over the lifted hand card,
     // whose raised top edge overlaps the pot row (clicking the pot used
     // to just deselect the card).
-    if (G.sel != null) {
-      const selDef = cardDef(battle.hand[G.sel]);
-      const potTarget = selDef.kind === 'ingredient' || selDef.kind === 'seasoning'
-        || battle.hand[G.sel].id === 'highheat' || battle.hand[G.sel].id === 'woktoss';
-      if (potTarget) {
-        for (let i = 0; i < 3; i++) {
-          const r = potRect(i);
-          if (inRect(mx, my, { x: r.x - 8, y: r.y - 46, w: r.w + 16, h: r.h + 66 })) {
-            tryPlay(G.sel, { type: 'pot', idx: i });
-            return;
-          }
-        }
+    if (potTarget) {
+      for (let i = 0; i < 3; i++) {
+        if (inRect(mx, my, potHitRect(i))) { tryPlay(G.sel, { type: 'pot', idx: i }); return; }
       }
     }
     // hand cards (topmost last)
@@ -866,35 +990,17 @@ function onClick(mx, my) {
       const lift = G.sel === i ? 30 : 0;
       if (inRect(mx, my, { x: r.x, y: r.y - lift, w: r.w, h: r.h })) { selectCard(i); return; }
     }
-    // customers
-    for (let i = 0; i < battle.customers.length; i++) {
-      const pos = customerPos(battle, i);
-      if (Math.abs(mx - pos.x) < 86 && my > pos.y - 130 && my < pos.y + 96) {
-        if (G.sel != null) tryPlay(G.sel, { type: 'customer', idx: i });
-        else {
-          const c = battle.customers[i];
-          say(`${c.name}: wants ${c.craving.toUpperCase()}, patience ${c.patience}, pays ${c.pay}g${c.critic ? ' — dishes only!' : ''}.`);
-        }
+    // Pot core before customer body: clicking the bowl cooks/reclaims,
+    // even with a signature/equipment card picked.
+    for (let i = 0; i < 3; i++) {
+      if (inRect(mx, my, potHitRect(i))) {
+        if (potTarget) tryPlay(G.sel, { type: 'pot', idx: i });
+        else potAction(i);
         return;
       }
     }
-    // pots
-    for (let i = 0; i < 3; i++) {
-      const r = potRect(i);
-      if (inRect(mx, my, { x: r.x - 8, y: r.y - 46, w: r.w + 16, h: r.h + 66 })) {
-        if (G.sel != null) { tryPlay(G.sel, { type: 'pot', idx: i }); return; }
-        const pot = battle.pots[i];
-        if (pot.items.length === 2) {
-          const res = cookPot(G.run, battle, i, false);
-          if (!res.ok) { say(res.why); sfx.refused(); }
-          else handleEvents(res.events);
-        } else if (pot.items.length === 1) {
-          if (reclaimPot(battle, i)) { say('Ingredient back in hand.'); sfx.draw(); }
-        } else {
-          say(`${['Wok', 'Grill', 'Dessert'][i]} pot: play two ingredients here, then click to cook and fuse them.`);
-        }
-        return;
-      }
+    for (let i = 0; i < battle.customers.length; i++) {
+      if (inRect(mx, my, customerHitRect(battle, i))) { customerAction(i); return; }
     }
     G.sel = null;
     return;
@@ -908,22 +1014,23 @@ function onClick(mx, my) {
       G.relicChoices = null;
       say(`${RELICS[id].name} joins your stall. Now pick a card.`);
       sfx.buy();
+      G.transitionAt = G.t; // the relic click must not also pick the card under it
       G.screen = 'reward';
       save();
     }
     return;
   }
   if (G.screen === 'reward') {
+    if (inRect(mx, my, SKIP_RECT)) { G.run.gold += 15; say('Skipped: +15 gold.'); afterNode(); return; }
     const hit = (G.choiceRects || []).findIndex((r) => inRect(mx, my, r));
     if (hit >= 0) {
       const id = G.reward[hit];
-      addCardToDeck(G.run, id);
-      say(`${CARDS[id].name} joins your menu-deck.`);
+      if (addCardToDeck(G.run, id)) say(`${CARDS[id].name} joins your menu-deck.`);
+      else { G.run.gold += 15; say('Menu is full — took 15 gold instead.'); } // a capped deck never eats the reward silently
       sfx.buy();
       afterNode();
       return;
     }
-    if (inRect(mx, my, SKIP_RECT)) { G.run.gold += 15; say('Skipped: +15 gold.'); afterNode(); }
     return;
   }
 
@@ -933,9 +1040,9 @@ function onClick(mx, my) {
       const item = G.shop[hit];
       if (item.sold) { say('Already sold.'); return; }
       if (G.run.gold < item.price) { say(`Need ${item.price} gold.`); sfx.refused(); return; }
+      if (!addCardToDeck(G.run, item.id)) { say('Your menu is full.'); sfx.refused(); return; } // never charge for a card that cannot enter the deck
       G.run.gold -= item.price;
       item.sold = true;
-      addCardToDeck(G.run, item.id);
       say(`Bought ${CARDS[item.id].name} for ${item.price} gold.`);
       sfx.buy();
       save();
@@ -945,6 +1052,7 @@ function onClick(mx, my) {
       if (!inRect(mx, my, b.rect)) continue;
       if (b.id === 'shopLeave') { afterNode(); sfx.click(); }
       else if (b.id === 'shopFresh') {
+        if (G.run.fresh >= G.run.maxFresh) { say('Freshness is already full.'); return; }
         if (G.run.gold < 25) { say('Need 25 gold.'); return; }
         G.run.gold -= 25;
         G.run.fresh = Math.min(G.run.maxFresh, G.run.fresh + 3);
@@ -952,10 +1060,12 @@ function onClick(mx, my) {
         sfx.buy(); save();
       } else if (b.id === 'shopRemove') {
         if (G.run.gold < 40) { say('Need 40 gold.'); return; }
-        G.deckView = 'remove'; G.deckReturn = 'shop';
+        if (G.run.deck.length <= 5) { say('Keep at least 5 cards on the menu.'); return; } // no valid pick: never open a dead overlay
+        G.deckView = 'remove'; G.deckReturn = 'shop'; G.deckFocus = 0; G.hoverCard = 0;
       } else if (b.id === 'shopUpgrade') {
         if (G.run.gold < 35) { say('Need 35 gold.'); return; }
-        G.deckView = 'upgrade'; G.deckReturn = 'shop';
+        if (!G.run.deck.some((c) => !c.up)) { say('Every card is already upgraded.'); return; }
+        G.deckView = 'upgrade'; G.deckReturn = 'shop'; G.deckFocus = 0; G.hoverCard = 0;
       }
       return;
     }
@@ -974,14 +1084,17 @@ function onClick(mx, my) {
         say('Rested: +4 Freshness, +3 Reputation.');
         afterNode();
       } else if (hit === 1) {
-        G.deckView = 'upgrade'; G.deckReturn = 'shelter';
+        // No upgradeable card means no real choice was offered: stay on
+        // the shelter screen instead of forcing an Esc that forfeits it.
+        if (!run.deck.some((c) => !c.up)) { say('Every card is already sharp. Pick another rest.'); return; }
+        G.deckView = 'upgrade'; G.deckReturn = 'shelter'; G.deckFocus = 0; G.hoverCard = 0;
       } else {
         const rng = new Rng(run.rngState);
         const pool = Object.keys(CARDS).filter((id) => CARDS[id].rarity === 'uncommon');
         const id = rng.pick(pool);
         run.rngState = rng.s;
-        addCardToDeck(run, id);
-        say(`Ferment feast: ${CARDS[id].name} joins your menu.`);
+        if (addCardToDeck(run, id)) say(`Ferment feast: ${CARDS[id].name} joins your menu.`);
+        else { run.gold += 30; say('Menu is full — the feast becomes 30 gold.'); }
         afterNode();
       }
     } else {
@@ -997,7 +1110,8 @@ function onClick(mx, my) {
         say('A generous tip: +55 gold.');
         afterNode();
       } else {
-        G.deckView = 'remove'; G.deckReturn = 'regular';
+        if (run.deck.length <= 5) { say('Your menu is already lean. Pick another kindness.'); return; }
+        G.deckView = 'remove'; G.deckReturn = 'regular'; G.deckFocus = 0; G.hoverCard = 0;
       }
     }
     save();
@@ -1018,6 +1132,7 @@ function onClick(mx, my) {
 function onHover(mx, my) {
   G.hover = null;
   G.hoverCard = null;
+  if (G.atlas) { canvas.style.cursor = 'default'; return; } // atlas owns the frame, hover included
   if (G.help) { if (inRect(mx, my, { x: 540, y: 592, w: 200, h: 44 })) G.hover = 'helpBack'; return; }
   if (G.paused) {
     if (inRect(mx, my, { x: 500, y: 306, w: 280, h: 48 })) G.hover = 'resume';
@@ -1026,8 +1141,11 @@ function onHover(mx, my) {
     return;
   }
   if (G.deckView) {
+    if (inRect(mx, my, DECK_CANCEL_RECT)) G.hover = 'deckCancel';
     const i = (G.deckRects || []).findIndex((r) => inRect(mx, my, r));
     G.hoverCard = i >= 0 ? i : null;
+    if (i >= 0) G.deckFocus = i;
+    canvas.style.cursor = (G.hover || G.hoverCard != null) ? 'pointer' : 'default';
     return;
   }
   if (G.screen !== 'title' && G.screen !== 'end') {
@@ -1062,7 +1180,9 @@ function onHover(mx, my) {
   canvas.style.cursor = (G.hover || G.hoverCard != null) ? 'pointer' : 'default';
 }
 
+canvas.addEventListener('contextmenu', (e) => e.preventDefault()); // long-press/right-click never opens a menu over the stall
 canvas.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || e.isPrimary === false) return; // right/middle click must never pick a room or play a card; second fingers never double-fire
   const { x, y } = toGameCoords(e);
   onClick(x, y);
 });
@@ -1072,27 +1192,73 @@ canvas.addEventListener('pointermove', (e) => {
 });
 
 window.addEventListener('keydown', (e) => {
+  if (e.repeat) return; // holding Space/1 must not machine-gun end-turn or card picks
+  if (e.ctrlKey || e.metaKey || e.altKey) return; // browser shortcuts stay browser shortcuts
   const key = e.key.toLowerCase();
   if (key === 'm') { initAudio(); G.muted = toggleMute(); say(G.muted ? 'Sound off.' : 'Sound on.'); return; }
-  if (key === 'a') { G.atlas = !G.atlas; return; }
+  if (key === 'a' && !G.help && !G.paused && !G.deckView && G.screen !== 'title' && G.screen !== 'end') { G.atlas = !G.atlas; return; } // atlas never stacks under another overlay
   if (key === 'escape') {
     if (G.atlas) G.atlas = false;
     else if (G.help) G.help = false;
-    else if (G.deckView) { G.deckView = null; G.deckReturn = null; }
+    else if (G.deckView) cancelDeckPick();
     else if (G.paused) G.paused = false;
+    else if (G.screen === 'shop') { afterNode(); sfx.click(); }
     else G.sel = null;
     return;
   }
-  if (key === 'p' && G.screen !== 'title') { G.paused = !G.paused; return; }
+  if (G.atlas) return; // atlas blocks battle keys: no playing cards behind the atlas
+  if (key === 'p' && G.screen !== 'title' && G.screen !== 'end' && !G.help && !G.deckView) { G.paused = !G.paused; return; } // pause never stacks on another overlay
   if (G.paused || G.help) return;
-  if (key === 'd' && G.run && G.screen !== 'title' && G.screen !== 'end') {
-    G.deckView = G.deckView ? null : 'view';
+  if (key === 'd' && G.run && G.screen !== 'title' && G.screen !== 'end' && !G.atlas) {
+    if (G.deckView) cancelDeckPick(); // D-cancel forfeits a shelter/regular choice like Esc
+    else { G.deckView = 'view'; G.deckFocus = 0; G.hoverCard = 0; }
     return;
   }
-  if (G.screen === 'title' && (key === 'enter' || key === ' ')) {
-    e.preventDefault();
-    initAudio();
-    startRun(G.seed, G.heat, G.quick);
+  // Deck overlay keyboard: arrows/Tab move, Enter picks, Esc cancels.
+  if (G.deckView) {
+    const n = G.run.deck.length;
+    if (!n) return;
+    if (key === 'tab' || key === 'arrowright' || key === 'arrowdown') {
+      e.preventDefault();
+      G.deckFocus = (G.deckFocus + (e.shiftKey ? n - 1 : 1)) % n;
+      G.hoverCard = G.deckFocus;
+    } else if (key === 'arrowleft' || key === 'arrowup') {
+      e.preventDefault();
+      G.deckFocus = (G.deckFocus + n - 1) % n;
+      G.hoverCard = G.deckFocus;
+    } else if (key === 'enter') {
+      const inst = G.run.deck[G.deckFocus];
+      if (inst && G.deckView !== 'view') deckPick(inst.uid);
+      else cancelDeckPick();
+    }
+    return;
+  }
+  if (G.screen === 'title') {
+    if (key === 'h') { G.help = true; return; }
+    if (key === 'enter' || key === ' ' || key === 'n' || key === 'c') {
+      e.preventDefault();
+      initAudio();
+      const btns = titleButtons();
+      // Enter continues a saved night; Space/N always opens a new one.
+      const wanted = key === 'c' || (key === 'enter' && G.hasSave) ? 'continue' : 'new';
+      const b = btns.find((x) => x.id === wanted) || btns[0];
+      onClick(b.rect.x + b.rect.w / 2, b.rect.y + b.rect.h / 2);
+    }
+    return;
+  }
+  if (G.screen === 'end') {
+    if (key === 'enter' || key === ' ') {
+      e.preventDefault(); initAudio();
+      onClick(END_AGAIN_RECT.x + END_AGAIN_RECT.w / 2, END_AGAIN_RECT.y + END_AGAIN_RECT.h / 2);
+    }
+    return;
+  }
+  if (G.screen === 'map') {
+    const next = G.run.map[G.run.tier + 1] || [];
+    if (/^[1-3]$/.test(key) && next[Number(key) - 1]) {
+      const pos = mapNodePos(G.run, next[Number(key) - 1]);
+      onClick(pos.x, pos.y);
+    }
     return;
   }
   if (G.screen === 'relic' && /^[1-3]$/.test(key)) {
@@ -1100,22 +1266,56 @@ window.addEventListener('keydown', (e) => {
     if (r) onClick(r.x + r.w / 2, r.y + r.h / 2);
     return;
   }
-  if (G.screen !== 'battle' || G.deckView) return;
-  initAudio();
+  if (G.screen === 'reward') {
+    if (/^[1-3]$/.test(key)) {
+      const r = (G.choiceRects || [])[Number(key) - 1];
+      if (r) onClick(r.x + r.w / 2, r.y + 60);
+    } else if (key === 's') onClick(SKIP_RECT.x + SKIP_RECT.w / 2, SKIP_RECT.y + SKIP_RECT.h / 2);
+    return;
+  }
+  if (G.screen === 'shop') {
+    if (/^[1-4]$/.test(key)) {
+      const r = (G.choiceRects || [])[Number(key) - 1];
+      if (r) onClick(r.x + r.w / 2, r.y + 60);
+    } else {
+      const id = { r: 'shopRemove', u: 'shopUpgrade', f: 'shopFresh', l: 'shopLeave' }[key];
+      const b = SHOP_BUTTONS.find((x) => x.id === id);
+      if (b) onClick(b.rect.x + b.rect.w / 2, b.rect.y + b.rect.h / 2);
+    }
+    return;
+  }
+  if (G.screen === 'shelter' || G.screen === 'regular') {
+    if (/^[1-3]$/.test(key)) {
+      const r = choiceButtons()[Number(key) - 1];
+      if (r) onClick(r.x + r.w / 2, r.y + r.h / 2);
+    }
+    return;
+  }
+  if (G.screen !== 'battle') return;
   const battle = G.battle;
-  if (/^[1-9]$/.test(key)) {
-    const i = Number(key) - 1;
+  if (!battle || battle.result) return; // settle window: keys cannot replay a decided shift
+  initAudio();
+  if (/^[0-9]$/.test(key)) {
+    const i = key === '0' ? 9 : Number(key) - 1;
     if (i < battle.hand.length) selectCard(i);
+  } else if (key === 'tab') {
+    e.preventDefault();
+    if (battle.hand.length) {
+      const next = G.sel == null ? 0
+        : (G.sel + (e.shiftKey ? battle.hand.length - 1 : 1)) % battle.hand.length;
+      G.sel = null; selectCard(next);
+    }
   } else if (key === ' ') {
     e.preventDefault();
     doEndTurn();
   } else if (key === 'enter' && G.sel != null) {
     selectCard(G.sel); // plays self-target cards
-  } else if (['q', 'w', 'e'].includes(key) && G.sel != null) {
-    tryPlay(G.sel, { type: 'pot', idx: 'qwe'.indexOf(key) });
-  } else if (['z', 'x', 'c'].includes(key) && G.sel != null) {
-    const idx = 'zxc'.indexOf(key);
-    if (idx < battle.customers.length) tryPlay(G.sel, { type: 'customer', idx });
+  } else if (['q', 'w', 'e'].includes(key)) {
+    const idx = 'qwe'.indexOf(key);
+    if (G.sel != null) tryPlay(G.sel, { type: 'pot', idx });
+    else potAction(idx); // Q/W/E with no card picked cooks/reclaims the pot
+  } else if (['z', 'x', 'c'].includes(key)) {
+    customerAction('zxc'.indexOf(key));
   }
 });
 
@@ -1226,9 +1426,9 @@ function stageShot(kind, seed) {
   ];
   b.customers = looks.map((c) => ({ uid: 9000 + c.look, maxPatience: c.patience, matched: false, influencer: false, ...c }));
   b.queue = [
-    { name: 'Night Sailor', craving: 'smoky' },
-    { name: 'Hungry Student', craving: 'cheap' },
-    { name: 'Lost Tourist', craving: 'fancy' },
+    { type: 'sailor', name: 'Night Sailor', craving: 'smoky', appetite: 33, filled: 0, patience: 4, pay: 40, look: 31, hue: 205, build: 1.18, mood: 'waiting' },
+    { type: 'student', name: 'Hungry Student', craving: 'cheap', appetite: 16, filled: 0, patience: 4, pay: 28, look: 12, hue: 210, build: 0.9, mood: 'waiting' },
+    { type: 'tourist', name: 'Lost Tourist', craving: 'fancy', appetite: 29, filled: 0, patience: 4, pay: 42, look: 64, hue: 160, build: 1.05, mood: 'waiting' },
   ];
   b.pots[0].items = [makeCard('chili'), makeCard('pork')];
   b.pots[0].bonus = 3; b.pots[0].tags = ['spicy'];
@@ -1269,11 +1469,11 @@ window.render_game_to_text = () => JSON.stringify({
   battle: G.battle ? {
     turn: G.battle.turn, flame: G.battle.flame, served: G.battle.served, quota: G.battle.quota,
     combo: G.battle.combo, isBoss: G.battle.isBoss, bossPhase: G.battle.bossPhase,
-    hand: G.battle.hand.map((c) => ({ id: c.id, name: cardDef(c).name, kind: cardDef(c).kind,
-      cost: cardDef(c).cost, serve: cardDef(c).serve ?? null, tags: cardDef(c).tags || [], ferment: c.ferment || 0 })),
+    hand: G.battle.hand.map((c) => ({ id: c.id, name: cardDef(c)?.name || 'Unknown', kind: cardDef(c)?.kind || 'ingredient',
+      cost: cardDef(c)?.cost ?? 0, serve: cardDef(c)?.serve ?? null, tags: cardDef(c)?.tags || [], ferment: c.ferment || 0 })),
     customers: G.battle.customers.map((c) => ({ name: c.name, craving: c.craving,
       filled: c.filled, appetite: c.appetite, patience: c.patience, critic: !!c.critic })),
-    pots: G.battle.pots.map((p) => ({ items: p.items.map((c) => cardDef(c).name), closed: p.closed })),
+    pots: G.battle.pots.map((p) => ({ items: p.items.map((c) => cardDef(c)?.name || 'Unknown'), closed: p.closed })),
     result: G.battle.result,
   } : null,
 });

@@ -4,18 +4,30 @@
 import { rr, circle, ellipse } from './art.js';
 
 export function drawIcon(ctx, icon, x, y, s) {
+  if (![x, y, s].every(Number.isFinite) || s <= 0) return; // forged geometry draws nothing, never NaN-poisons the frame
   ctx.save();
   ctx.translate(x, y);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   const u = s / 30; // unit: icons are designed on a 60x60 grid
   ctx.scale(u, u);
-  const fn = ICONS[icon] || ICONS.bowl;
+  const fn = Object.hasOwn(ICONS, icon) ? ICONS[icon] : ICONS.bowl; // '__proto__'/'constructor' are not icons
   ctx.fillStyle = 'rgba(8,4,18,0.35)';
   ellipse(ctx, 0, 27, 22, 4.6); ctx.fill();
   fn(ctx);
-  ctx.fillStyle = 'rgba(255,255,255,0.13)';
-  ellipse(ctx, -11, -17, 9, 4.6); ctx.fill();
+  // gloss + rim: food reads glossy and lit, not a flat glyph.
+  // Specular dot + warm rim + cool counter-rim give every dish volume.
+  ctx.fillStyle = 'rgba(255,255,255,0.16)';
+  ellipse(ctx, -11, -17, 10, 5); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ellipse(ctx, -14, -19, 3.2, 1.8); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,220,170,0.30)'; ctx.lineWidth = 1.8;
+  ctx.beginPath(); ctx.arc(0, 0, 27, -2.35, -1.15); ctx.stroke();
+  ctx.strokeStyle = 'rgba(120,170,255,0.16)'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(0, 0, 27, 0.35, 1.25); ctx.stroke();
+  // underside shade: the dish sits in the lantern light, modelled not flat
+  ctx.strokeStyle = 'rgba(20,10,26,0.28)'; ctx.lineWidth = 3.2;
+  ctx.beginPath(); ctx.arc(0, 1.5, 25.5, Math.PI * 0.18, Math.PI * 0.82); ctx.stroke();
   ctx.restore();
 }
 
@@ -223,6 +235,23 @@ const ICONS = {
     ctx.closePath(); ctx.fill();
     ctx.strokeStyle = '#3f9e4d'; ctx.lineWidth = 4.4;
     ctx.beginPath(); ctx.moveTo(0, -24); ctx.quadraticCurveTo(8, -31, 16, -29); ctx.stroke();
+    // mango leaf + sunset blush + scored cheek: fruit, never a plain egg
+    ctx.fillStyle = '#3f9e4d';
+    ctx.beginPath();
+    ctx.moveTo(2, -25);
+    ctx.quadraticCurveTo(16, -34, 25, -27);
+    ctx.quadraticCurveTo(14, -19, 2, -25);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(24,80,36,0.7)'; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.moveTo(4, -25); ctx.quadraticCurveTo(14, -28, 23, -27); ctx.stroke();
+    const blush = ctx.createRadialGradient(11, 6, 2, 11, 6, 17);
+    blush.addColorStop(0, 'rgba(255,110,90,0.55)');
+    blush.addColorStop(1, 'rgba(255,110,90,0)');
+    ctx.fillStyle = blush; ellipse(ctx, 10, 7, 13, 16); ctx.fill();
+    ctx.strokeStyle = 'rgba(190,90,30,0.55)'; ctx.lineWidth = 2;
+    for (const off of [-7, 1, 9]) {
+      ctx.beginPath(); ctx.moveTo(off - 6, 12); ctx.quadraticCurveTo(off, 19, off + 7, 13); ctx.stroke();
+    }
     ctx.fillStyle = 'rgba(255,255,255,0.5)';
     ellipse(ctx, -9, -8, 5, 10); ctx.fill();
   },
@@ -412,11 +441,21 @@ const ICONS = {
   },
   soup(ctx) {
     bowlBase(ctx, '#c77dff');
-    ctx.fillStyle = '#f7ead0';
+    ctx.fillStyle = '#f0c98a'; // golden broth surface, not pale egg white
     ellipse(ctx, 0, -4, 21, 5); ctx.fill();
+    ctx.fillStyle = 'rgba(255,240,210,0.65)';
+    ellipse(ctx, -7, -5, 9, 2.2); ctx.fill();
     ctx.fillStyle = '#cdb4e8';
     for (const [x, r] of [[-11, 5.4], [1, 6.4], [12, 5]]) { circle(ctx, x, -6, r); ctx.fill(); }
     ctx.fillStyle = '#ff8fb3'; circle(ctx, 1, -8, 2.6); ctx.fill();
+    // spoon resting in the bowl + scallion flecks: soup with a utensil
+    ctx.strokeStyle = '#d8dee8'; ctx.lineWidth = 3.4; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(9, -8); ctx.lineTo(23, -25); ctx.stroke();
+    ctx.fillStyle = '#e8eef6'; ellipse(ctx, 7, -6, 6, 3.6); ctx.fill();
+    ctx.strokeStyle = 'rgba(110,125,145,0.8)'; ctx.lineWidth = 1.4;
+    ellipse(ctx, 7, -6, 6, 3.6); ctx.stroke();
+    ctx.fillStyle = '#3f9e4d';
+    for (const [x, y] of [[-15, -3], [-4, -7], [14, -2], [5, -1]]) { circle(ctx, x, y, 1.9); ctx.fill(); }
     steamLines(ctx);
   },
   cornribs(ctx) {
@@ -846,17 +885,17 @@ const ICONS = {
     ctx.fillStyle='#f0a840'; circle(ctx,1,11,3.2); ctx.fill();
   },
   stamp(ctx) {
-    ctx.fillStyle='#8a5a34'; rr(ctx,-5,-24,10,20,4); ctx.fill();
-    ctx.fillStyle='#a9713f'; circle(ctx,0,-25,8); ctx.fill();
-    ctx.fillStyle='rgba(255,235,200,0.6)'; ellipse(ctx,-3,-28,3,2); ctx.fill();
-    ctx.fillStyle='#3fae62'; rr(ctx,-21,-4,42,13,4); ctx.fill();
-    ctx.strokeStyle='#2e7a44'; ctx.lineWidth=2.4; rr(ctx,-21,-4,42,13,4); ctx.stroke();
-    ctx.fillStyle='#fff'; ctx.font='900 10px sans-serif'; ctx.textAlign='center';
-    ctx.fillText('DAWN',0,5.5);
-    ctx.strokeStyle='rgba(63,174,98,0.75)'; ctx.lineWidth=3;
-    rr(ctx,-23,13,46,15,4); ctx.stroke();
-    ctx.fillStyle='#3fae62'; ctx.font='900 10px sans-serif';
-    ctx.fillText('PASS',0,23.5);
+    // wooden handle + green base; one word, clear of the handle
+    ctx.fillStyle='#8a5a34'; rr(ctx,-4.5,-22,9,17,4); ctx.fill();
+    ctx.fillStyle='#a9713f'; circle(ctx,0,-23,7.5); ctx.fill();
+    ctx.fillStyle='rgba(255,235,200,0.65)'; ellipse(ctx,-2.6,-26,2.8,1.9); ctx.fill();
+    ctx.fillStyle='#6e4525'; rr(ctx,-13,-7,26,6,3); ctx.fill();
+    ctx.fillStyle='#3fae62'; rr(ctx,-22,-1,44,15,4); ctx.fill();
+    ctx.strokeStyle='#2e7a44'; ctx.lineWidth=2.4; rr(ctx,-22,-1,44,15,4); ctx.stroke();
+    ctx.fillStyle='#fff'; ctx.font='900 10.5px sans-serif'; ctx.textAlign='center';
+    ctx.fillText('PASS',0,10);
+    ctx.strokeStyle='rgba(63,174,98,0.55)'; ctx.lineWidth=2.6;
+    rr(ctx,-24,19,48,9,4); ctx.stroke();
   },
   bell(ctx) {
     const g=ctx.createLinearGradient(-14,0,14,0);
