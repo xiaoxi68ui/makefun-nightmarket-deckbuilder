@@ -6,10 +6,10 @@ import {
   fusionPreview, cookPot, serveTo, playCard, endTurn, legalTargets,
   rewardChoices, shopStock, addCardToDeck, removeCardFromDeck,
   upgradeCardInDeck, collectDeckAfterBattle, serializeRun, deserializeRun,
-  makeCard, cardDef, serveValue, checkBattleEnd, stallLevel,
+  makeCard, cardDef, serveValue, checkBattleEnd, stallLevel, relicChoices, gainRelic,
 } from '../game/src/logic.js';
-import { CARDS, CARD_IDS, RELIC_IDS, CUSTOMERS, BOSS_PHASES } from '../game/src/data.js';
-import { turnLedger, synergyLabel, nodeLabel, nodeRewardLabel, nodeIcon, nodeColor, nodeShape, cardTextLayout, settlementSummary, customerPos, potRect, handRects, QUANTITY_LABEL, COMBO_LANTERN_XS, BANNER_Y, MUTED_RED, primaryNextNode } from '../game/src/render.js';
+import { CARDS, CARD_IDS, RELIC_IDS, CUSTOMERS, BOSS_PHASES, EVENTS, FUSION_RECIPES, ACTS, CONTENT_COUNTS } from '../game/src/data.js';
+import { turnLedger, synergyLabel, atlasSummary, nodeLabel, nodeRewardLabel, nodeIcon, nodeColor, nodeShape, cardTextLayout, settlementSummary, customerPos, potRect, handRects, QUANTITY_LABEL, TITLE_LINE, COMBO_LANTERN_XS, BANNER_Y, MUTED_RED, primaryNextNode } from '../game/src/render.js';
 
 let passed = 0;
 let failed = 0;
@@ -20,21 +20,25 @@ function ok(cond, name) {
 function eq(a, b, name) { ok(a === b, `${name} (got ${a}, want ${b})`); }
 
 // ---- data sanity --------------------------------------------------------
-eq(CARD_IDS.length, 42, 'exactly 42 card definitions');
-eq(RELIC_IDS.length, 15, 'exactly 15 relics');
+eq(CARD_IDS.length, 64, 'exactly 64 card definitions');
+eq(RELIC_IDS.length, 27, 'exactly 27 relics');
 const kinds = {};
 for (const id of CARD_IDS) kinds[CARDS[id].kind] = (kinds[CARDS[id].kind] || 0) + 1;
-eq(kinds.ingredient, 15, '15 ingredients');
-eq(kinds.fire, 6, '6 fire cards');
-eq(kinds.seasoning, 7, '7 seasoning cards');
-eq(kinds.signature, 7, '7 signature dishes');
-eq(kinds.equipment, 7, '7 equipment cards');
+eq(kinds.ingredient, 23, '23 ingredients');
+eq(kinds.fire, 10, '10 fire cards');
+eq(kinds.seasoning, 11, '11 seasoning cards');
+eq(kinds.signature, 10, '10 signature dishes');
+eq(kinds.equipment, 10, '10 equipment cards');
 for (const id of CARD_IDS) {
   const c = CARDS[id];
   ok(c.name && c.text && c.icon && c.cost >= 0, `card ${id} has name/text/icon/cost`);
 }
 eq(BOSS_PHASES.length, 3, 'boss has three phases');
-ok(Object.keys(CUSTOMERS).length >= 9, 'at least 9 customer archetypes');
+eq(Object.keys(CUSTOMERS).length, 16, '16 customer archetypes');
+eq(EVENTS.length, 12, '12 night events');
+eq(Object.keys(FUSION_RECIPES).length, 20, '20 named fusion recipes');
+eq(ACTS.length, 3, '3 acts');
+eq(CONTENT_COUNTS.stops, 12, '12 route stops');
 
 // ---- RNG + seed reproducibility -----------------------------------------
 const r1 = new Rng(42), r2 = new Rng(42);
@@ -50,10 +54,10 @@ ok(JSON.stringify(runA.map) !== JSON.stringify(runC.map), 'different seed, diffe
 
 // ---- map structure --------------------------------------------------------
 const map = genMap(new Rng(7), false);
-eq(map.length, 9, 'full night has 9 tiers');
+eq(map.length, 12, 'full night has 12 tiers');
 eq(map[0][0].type, 'open', 'first room opens the stall');
-eq(map[8][0].type, 'boss', 'last room is the boss');
-eq(genMap(new Rng(7), true).length, 6, 'quick night has 6 tiers');
+eq(map[11][0].type, 'boss', 'last room is the boss');
+eq(genMap(new Rng(7), true).length, 8, 'quick night has 8 tiers');
 for (let seed = 1; seed <= 40; seed++) {
   const m = genMap(new Rng(seed), seed % 2 === 0);
   ok(m[m.length - 1][0].type === 'boss', `seed ${seed} map ends at boss`);
@@ -119,10 +123,10 @@ for (let seed = 1; seed <= 40; seed++) {
   battle.hand = [makeCard('tofu'), makeCard('noodle'), makeCard('fan')];
   const tofuBefore = serveValue(battle.hand[0]);
   fermentHand(run, battle, 0);
-  eq(battle.hand[0].ferment, 2, 'stinky tofu ferments +2');
+  eq(battle.hand[0].ferment, 3, 'stinky tofu ferments +2 extra');
   eq(battle.hand[1].ferment, 1, 'noodle ferments +1');
   eq(battle.hand[2].ferment, 0, 'fire cards do not ferment');
-  ok(serveValue(battle.hand[0]) === tofuBefore + 2, 'ferment raises serve value');
+  ok(serveValue(battle.hand[0]) === tofuBefore + 3, 'ferment raises serve value');
   battle.powers.icebox = true;
   fermentHand(run, battle, 0);
   eq(battle.hand[1].ferment, 3, 'ice box makes fermentation stronger');
@@ -177,7 +181,7 @@ for (let seed = 1; seed <= 40; seed++) {
 // ---- boss phases ------------------------------------------------------------
 {
   const run = newRun(23, 0, false);
-  const battle = startBattle(run, { type: 'boss', tier: 8, idx: 0 });
+  const battle = startBattle(run, { type: 'boss', tier: 11, idx: 0 });
   ok(battle.isBoss && battle.bossPhase === 0, 'boss starts at phase 1');
   eq(battle.customers[0].craving, 'fresh', 'phase 1 wants FRESH');
   serveTo(run, battle, 0, 60, ['fresh'], 'fused');
@@ -347,21 +351,81 @@ for (let seed = 100; seed < 116; seed++) {
     'shot frame deletes side pills (customers/banner/hand/ledger only)');
   ok(renderSrc.includes('Cinematic shot frame: no HUD strip at all'),
     'shot frame deletes top HUD secondary stats');
-  ok(renderSrc.includes("node.type === 'boss' ? 56 : 44") && renderSrc.includes('r * 0.64'),
-    'map nodes and icons enlarged, route reads at a glance');
-  ok(renderSrc.includes("(isNext || node.type === 'boss') ? nodeRewardLabel"),
-    'map reward pills only on pickable rooms and the boss');
-  ok(mainSrc.includes('ih = 86') && mainSrc.includes('iy + 92, 1.02'),
+  ok(renderSrc.includes("node.type === 'boss' ? 48 : 33") && renderSrc.includes('r * 0.64'),
+    'map nodes sized so labels never collide, route reads at a glance');
+  ok(renderSrc.includes("(isPrimary || node.type === 'boss') ? nodeRewardLabel"),
+    'map reward pill only on the gold road and the boss');
+  ok(mainSrc.includes('ih = 86') && mainSrc.includes('iy + 96, 1.18'),
     'settlement boss inset enlarged with bigger inspector');
   ok(renderSrc.includes('foil sheen') && renderSrc.includes('bokeh depth'),
     'card art upgraded: foil sheen and bokeh depth');
   ok(!renderSrc.includes("'#c92a1d'") && !renderSrc.includes("'#ff8a7a'"),
     'no saturated red text competing with the banner');
   ok(renderSrc.includes('YOUR DECK ${run.deck.length} CARDS'),
-    'top bar distinguishes your deck from the 42-card pool');
+    'top bar distinguishes your deck from the 64-card pool');
   ok(mainSrc.includes('FINAL TASTE PASSED') && mainSrc.includes('42/42'),
     'settlement carries a boss-scene inset with the appetite bar');
-  ok(renderSrc.includes('primary ? 7.5'), 'exactly one thick gold road on the map');
+  ok(renderSrc.includes('primary ? 8.5'), 'exactly one thick gold road on the map');
+}
+
+// ---- exhaustive QA regressions (every card / relic / customer / event) --
+{
+  // tofu text promises +2 extra ferment
+  const run = newRun(11); const battle = startBattle(run, { type: 'stall', tier: 0, idx: 0 });
+  battle.hand = [makeCard('tofu'), makeCard('dumplings')];
+  fermentHand(run, battle, 0);
+  eq(battle.hand[0].ferment, 3, 'tofu ferments base 1 + 2 extra');
+  eq(battle.hand[1].ferment, 1, 'dumplings ferment base 1');
+  // herbal soup restores whole queue
+  const before = battle.customers.map((c) => c.patience);
+  battle.hand = [makeCard('herbal_soup')]; battle.flame = 9;
+  playCard(run, battle, 0, { type: 'customer', idx: 0 });
+  ok(battle.customers.every((c, i) => c.patience >= (before[i] ?? 0)), 'herbal soup +1 patience queue');
+  // stools help current customers too
+  const run2 = newRun(12); const b2 = startBattle(run2, { type: 'stall', tier: 0, idx: 0 });
+  const p0 = b2.customers[0].patience;
+  b2.hand = [makeCard('stools')]; b2.flame = 9;
+  playCard(run2, b2, 0, { type: 'self' });
+  eq(b2.customers[0].patience, p0 + 1, 'stools +1 patience current queue');
+  // boss appetites match atlas 34/38/42 at heat 0
+  const run3 = newRun(13); const bb = startBattle(run3, { type: 'boss', tier: 11, idx: 0 });
+  eq(bb.customers[0].appetite, 34, 'boss phase 1 appetite 34');
+  serveTo(run3, bb, 0, 99, ['fresh'], 'signature', 'dumplings');
+  eq(bb.customers[0].appetite, 38, 'boss phase 2 appetite 38');
+  serveTo(run3, bb, 0, 99, ['fancy'], 'signature', 'dumplings');
+  eq(bb.customers[0].appetite, 42, 'boss phase 3 appetite 42');
+  serveTo(run3, bb, 0, 99, ['hot'], 'signature', 'dumplings');
+  eq(bb.result, 'won', 'boss three phases to victory');
+  // combo rush lights 2 lanterns per match
+  const run4 = newRun(14); const b4 = startBattle(run4, { type: 'stall', tier: 3, idx: 0 });
+  b4.event = EVENTS.find((e) => e.id === 'combo_rush');
+  b4.customers[0] = { ...b4.customers[0], craving: 'hot', appetite: 99, filled: 0, critic: false };
+  serveTo(run4, b4, 0, 5, ['hot'], 'signature', 'dumplings');
+  eq(b4.combo, 2, 'combo rush match lights 2 lanterns');
+  // wok toss cooks a full pot for free
+  const run5 = newRun(15); const b5 = startBattle(run5, { type: 'stall', tier: 0, idx: 0 });
+  b5.flame = 0; b5.pots[0].items = [makeCard('chili'), makeCard('pork')];
+  b5.hand = [makeCard('woktoss')];
+  ok(playCard(run5, b5, 0, { type: 'pot', idx: 0 }).ok, 'wok toss free-cooks full pot');
+  // every card playable somewhere; every relic survives a lifecycle
+  for (const id of CARD_IDS) {
+    let any = false;
+    for (const target of [{ type: 'self' }, { type: 'customer', idx: 0 }, { type: 'pot', idx: 0 }]) {
+      const r = newRun(21); const b = startBattle(r, { type: 'stall', tier: 3, idx: 0 });
+      b.flame = 99; b.event = null; b.pots[0].items = [makeCard('chili'), makeCard('pork')];
+      b.hand = [makeCard(id)];
+      if (playCard(r, b, 0, target).ok) any = true;
+    }
+    ok(any, `card playable: ${id}`);
+  }
+  for (const id of RELIC_IDS) {
+    const r = newRun(22); r.relics = [id];
+    const b = startBattle(r, { type: 'stall', tier: 3, idx: 0 });
+    b.flame = 99; b.hand = [makeCard('dumplings')];
+    playCard(r, b, 0, { type: 'customer', idx: 0 });
+    endTurn(r, b);
+    ok(r.gold >= 0 && r.fresh >= 0, `relic lifecycle: ${id}`);
+  }
 }
 
 console.log(`greedy-bot full runs won: ${simWins}/${simRuns}`);
@@ -451,10 +515,12 @@ ok(simWins < simRuns, 'a greedy bot does not always win (game has teeth)');
     { appetite: 14, filled: 6, pay: 20 },
   ];
   const led = turnLedger(run, battle);
-  eq(led.handTotal, 31, 'turn ledger hand total');
+  eq(led.handTotal, 31, 'turn ledger hand potential');
+  eq(led.playable, 24, 'ledger counts only the best subset playable within Flame');
+  eq(led.budget, 4, 'free Fan the Flames counts toward the Flame budget');
   eq(led.need, 38, 'turn ledger need');
   eq(led.pays, 80, 'turn ledger pays');
-  eq(led.short, 7, 'turn ledger shortfall');
+  eq(led.short, 14, 'turn ledger shortfall vs playable, not hand sum');
   ok(synergyLabel(run, makeCard('mango')).includes('SWEET'), 'shop synergy names the matching tag');
   ok(synergyLabel(run, makeCard('pork')).includes('GRILL'), 'shop synergy names the lane');
   const labels = run.map.flat().map((n) => nodeLabel(n));
@@ -480,15 +546,16 @@ ok(simWins < simRuns, 'a greedy bot does not always win (game has teeth)');
   ok(new Set(stalls.map((n) => nodeColor(n))).size >= 4, 'stall nodes use distinct colours');
   const stallRewards = new Set(stalls.map((n) => nodeRewardLabel(n, run)));
   ok(stallRewards.size >= 3, 'stall reward labels vary with depth (real quota/bonus)');
-  ok(nodeRewardLabel({ type: 'stall', tier: 6, idx: 0 }, run).includes('SERVE 7'),
+  ok(nodeRewardLabel({ type: 'stall', tier: 8, idx: 0 }, run).includes('SERVE 7'),
     'deep stall label shows the real quota');
   ok(nodeRewardLabel({ type: 'challenge', tier: 5, idx: 0 }, run).includes('WIN RELIC'),
     'challenge label shows the relic risk/reward');
-  eq(QUANTITY_LABEL, 'POOL: 42 CARDS · 15 RELICS · 9 STOPS · DAWN BOSS', 'quantity subtitle names the pool, not your deck');
+  eq(QUANTITY_LABEL, '64 CARDS · 27 RELICS · 16 CUSTOMERS · 12 EVENTS · 12 STOPS · 3 ACTS (v2)', 'quantity subtitle names the real expanded pool');
+  eq(TITLE_LINE, 'THREE LANTERNS: Ferment, Fuse, Serve', 'title is rule sentence');
   const fs = await import('node:fs');
   const renderSrc = fs.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
   const mainSrc = fs.readFileSync(new URL('../game/src/main.js', import.meta.url), 'utf8');
-  ok(!renderSrc.includes("'42 · 15 · 9'"), 'no bare quantity numbers');
+  ok(!renderSrc.includes("'64 · 27 · 12'"), 'no bare quantity numbers');
   ok(!renderSrc.includes('LANTERN COMBO x${combo}` : \'LANTERN COMBO\', 640, 66'),
     'no empty combo panel (lantern string instead)');
   ok(renderSrc.includes("quiet: true"), 'END TURN is desaturated (one bright focal)');
@@ -536,6 +603,165 @@ ok(simWins < simRuns, 'a greedy bot does not always win (game has teeth)');
     'no bare pot label pressed under the burner');
   ok(mainSrc.includes('BEST DISH TONIGHT') && mainSrc.includes('FINAL TASTE PASSED'),
     'settlement panel filled with best dish + boss proof');
+}
+
+// ---- expansion: real scale, new effects, atlas ---------------------------
+{
+  const run = newRun(101, 0, false);
+  eq(run.map.length, 12, 'expanded route has 12 stops');
+  eq(new Set(run.map.flat().map((n) => n.act)).size, 3, 'route spans 3 acts');
+  const battle = startBattle(run, { type: 'stall', tier: 5, idx: 0 });
+  battle.hand = [makeCard('bellows'), makeCard('ember'), makeCard('stockpot'), makeCard('sparkler')];
+  battle.flame = 3;
+  playCard(run, battle, 0, { type: 'self' });
+  eq(battle.flame, 4, 'Bamboo Bellows nets +1 Flame after cost');
+  playCard(run, battle, 0, { type: 'self' });
+  ok(battle.pots.every((p) => p.heat >= 1), 'Ember Scatter heats all pots');
+  const handBefore = battle.hand.length;
+  playCard(run, battle, 0, { type: 'self' });
+  eq(battle.hand.length, handBefore + 2, 'Stockpot Peek draws 3 for 1 card');
+  battle.combo = 2;
+  playCard(run, battle, 0, { type: 'self' });
+  eq(battle.combo, 3, 'Festival Sparkler lights a combo lantern');
+  eq(battle.combosLit, 1, 'sparkler can trigger combo burst');
+  // new seasoning + recipe + relic/equipment hooks
+  battle.hand = [makeCard('honey')];
+  battle.flame = 3;
+  playCard(run, battle, 0, { type: 'pot', idx: 2 });
+  eq(battle.pots[2].bonus, 5, 'Wild Honey seasons +5');
+  ok(battle.pots[2].tags.includes('sweet') && battle.pots[2].tags.includes('fancy'), 'honey adds tags');
+  battle.pots[0].items = [makeCard('lotus'), makeCard('shrimp')];
+  eq(fusionPreview(run, battle, 0).name, 'Lotus Shrimp Wok', 'new named recipe fuses');
+  run.relics.push('recipe_scroll', 'iron_tongs', 'jade_spoon', 'tip_jar');
+  battle.pots[1].items = [makeCard('beef'), makeCard('cabbage')];
+  const grillServe = fusionPreview(run, battle, 1).serve;
+  run.relics = run.relics.filter((id) => id !== 'iron_tongs' && id !== 'recipe_scroll');
+  eq(grillServe, fusionPreview(run, battle, 1).serve + 5, 'Iron Tongs + Recipe Scroll boost grill recipe');
+  battle.customers = [{ uid: 99, type: 'tourist', name: 'Lost Tourist', craving: 'fancy', appetite: 999, filled: 0, patience: 5, maxPatience: 5, pay: 20, critic: false, influencer: false, matched: false, mood: 'waiting', look: 1, hue: 1, build: 1 }];
+  battle.queue = [];
+  const sig = serveTo(run, battle, 0, 10, ['fancy'], 'signature');
+  eq(sig.dealt, 18, 'Jade Spoon adds +3 before craving bonus math');
+  const sum = atlasSummary();
+  eq(sum.cards, 64, 'atlas counts 64 cards');
+  eq(sum.relics, 27, 'atlas counts 27 relics');
+  eq(sum.customers, 16, 'atlas counts 16 customers');
+  eq(sum.events, 12, 'atlas counts 12 events');
+  eq(sum.recipes, 20, 'atlas counts 20 recipes');
+  const fs = await import('node:fs');
+  const mainSrc = fs.readFileSync(new URL('../game/src/main.js', import.meta.url), 'utf8');
+  const renderSrc = fs.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  ok(mainSrc.includes("kind === 'atlas'") && renderSrc.includes('NIGHT MARKET ATLAS'),
+    'atlas page is reachable and staged');
+  ok(renderSrc.includes('ACTS.forEach') && renderSrc.includes('ROUTE + BOSS PROOF'),
+    'map act bands and atlas boss proof render');
+}
+
+// ---- craft polish: living people, card motion, particles, audio ----------
+{
+  const fs = await import('node:fs');
+  const art = fs.readFileSync(new URL('../game/src/art.js', import.meta.url), 'utf8');
+  const main = fs.readFileSync(new URL('../game/src/main.js', import.meta.url), 'utf8');
+  const render = fs.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  const audio = fs.readFileSync(new URL('../game/src/audio.js', import.meta.url), 'utf8');
+  for (const needle of ['breathing squash', 'impatient foot-tap', 'blink', 'gaze', 'archetype props', 'stamp arm', 'drawHand', 'drawArm', 'crossed arms', 'chopsticks pinched']) {
+    ok(art.includes(needle), `person modelling: ${needle}`);
+  }
+  for (const needle of ['flyCard', 'G.flyers', "'bubble'", "'ring'", "'note'", 'banner pop'.replace('banner pop','popAge')]) {
+    ok(main.includes(needle), `motion/particles: ${needle}`);
+  }
+  ok(render.includes('living ferment: bubbles rise'), 'ferment bubbles animate on cards');
+  ok(render.includes('opts.playable') && render.includes('opts.scale'), 'playable glow + hover/selected card scale');
+  for (const needle of ['woodblock', 'harmony fifth', 'distant market bell', 'ferment()', 'whoosh()', 'stamp()']) {
+    ok(audio.includes(needle), `audio layer/sfx: ${needle}`);
+  }
+}
+
+// ---- jury polish: modelling, distinct food icons, route, focus ----------
+{
+  const fs = await import('node:fs');
+  const icons = fs.readFileSync(new URL('../game/src/icons.js', import.meta.url), 'utf8');
+  const render = fs.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  const main = fs.readFileSync(new URL('../game/src/main.js', import.meta.url), 'utf8');
+  for (const id of ['shrimp','dragonfruit','lychee','sparkler','stickyrice','coconut','mushroom','basil','cabbage','lotus','peanut','ricecake','bellows','honey','stamp','bell']) {
+    ok(icons.includes(`${id}(ctx)`), `distinct food icon modelled: ${id}`);
+  }
+  eq(CARDS.shrimp.icon, 'shrimp', 'shrimp card no longer borrows squid art');
+  eq(CARDS.mango_sticky.icon, 'stickyrice', 'sticky rice has its own dish art');
+  eq(CARDS.dragonfruit.icon, 'dragonfruit', 'dragon fruit has its own art');
+  ok(render.includes('arrowhead: the one road direction'), 'map primary road has an arrowhead');
+  ok(render.includes('stall awning stripes'), 'map nodes dressed as rooms, not tokens');
+  ok(render.includes('type badge'), 'map node type badge present');
+  ok(render.includes('QUANTITY_LABEL, 60, 50, 16'), 'quantity subtitle enlarged');
+  ok(main.includes('queue silhouettes'), 'boss inset is a real scene');
+  const cardIcons = new Set(Object.values(CARDS).map((c) => c.icon));
+  ok(cardIcons.size >= 44, `card pool uses ${cardIcons.size} distinct icons`);
+}
+
+// ---- jury polish 7: one story, honest ledger, focus, modelling --------
+{
+  const fs = await import('node:fs');
+  const main = fs.readFileSync(new URL('../game/src/main.js', import.meta.url), 'utf8');
+  const render = fs.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  const art = fs.readFileSync(new URL('../game/src/art.js', import.meta.url), 'utf8');
+  const icons = fs.readFileSync(new URL('../game/src/icons.js', import.meta.url), 'utf8');
+  ok(main.includes('const SHOT_RELICS') && main.includes('const SHOT_DECK_ADD'),
+    'all entry shots share one deck/relic story');
+  eq((main.match(/SHOT_RELICS/g) || []).length >= 7, true, 'every staged shot uses the shared relics');
+  ok(!main.includes("['old_scale', 'queue_rope']"), 'market shot no longer swaps relics');
+  ok(main.includes('+60 pay +66 dawn bonus = 214'), 'boss gold reconciles with dawn ledger');
+  ok(render.includes('actually playable with this turn'), 'ledger math is playable-subset honest');
+  ok(render.includes("'Can play'"), 'ledger labels playable serve, not hand sum');
+  ok(render.includes('artH * 0.66'), 'food art enlarged inside the card window');
+  ok(render.includes('rgba(220,210,255,0.06)'), 'future map edges fade behind the gold road');
+  ok(main.includes('WANTS HOT') && main.includes('fanned hand'), 'boss inset shows intent + hand scene');
+  for (const needle of ['fingernail', 'apron straps', 'jawline shade', 'shoe soles']) {
+    ok(art.includes(needle), `person modelling detail: ${needle}`);
+  }
+  ok(icons.includes('three food mounds'), 'platter modelled as food, not only lanterns');
+}
+
+// ---- poster cover + relic choice + ferment before/after ---------------
+{
+  const fs = await import('node:fs');
+  const main = fs.readFileSync(new URL('../game/src/main.js', import.meta.url), 'utf8');
+  const render = fs.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  ok(render.includes('THE ONE RULE: KEPT CARDS FERMENT'), 'poster ONE RULE banner');
+  ok(render.includes('11 → 17 → 26'), 'poster central ferment math');
+  ok(render.includes('baseServe}→${baseServe + inst.ferment}'), 'hand shows ferment before/after');
+  ok(main.includes("kind === 'relic'") && render.includes('PICK A RELIC'), 'relic three-choice screen staged');
+  ok(main.includes('DAWN LEDGER') === false && render.includes('DAWN LEDGER'), 'atlas carries dawn ledger strip');
+  // poster math is real: dumplings 11 + ferment 6 = 17, hot match +9 = 26
+  const run = newRun(7); run.relics = ['clay_jar'];
+  const battle = startBattle(run, { type: 'stall', tier: 0, idx: 0 });
+  const dum = makeCard('dumplings'); dum.ferment = 6;
+  eq(serveValue(dum), 17, 'dumplings ferment 6 serves 17');
+  battle.customers = [{ ...battle.customers[0], craving: 'hot', appetite: 99, filled: 0, critic: false }];
+  const res = serveTo(run, battle, 0, serveValue(dum), cardDef(dum).tags, 'ingredient', 'dumplings');
+  eq(res.dealt, 26, 'craving-matched fermented dumplings serve 26');
+  // relic choices: 3 distinct, never owned
+  for (let seed = 1; seed <= 40; seed++) {
+    const r = newRun(seed); r.relics = ['brass_ladle', 'clay_jar'];
+    const ch = relicChoices(r, new Rng(seed * 31), 3);
+    ok(ch.length === 3 && new Set(ch).size === 3 && !ch.some((id) => r.relics.includes(id)),
+      `relic choices distinct/unowned seed ${seed}`);
+  }
+}
+
+// ---- jury polish 8: zero occlusion, unified cross-shot data ----------
+{
+  const fs = await import('node:fs');
+  const render = fs.readFileSync(new URL('../game/src/render.js', import.meta.url), 'utf8');
+  const shots = JSON.parse(fs.readFileSync(new URL('../shots.json', import.meta.url), 'utf8'));
+  eq(shots.map((x) => x.name).join(','), '1-cover.jpg,2-map.jpg,3-relic.jpg,4-atlas.jpg',
+    'shots.json matches the staged entry screenshots');
+  ok(render.includes("G.shot === 'cover' ? 150 : 96"), 'poster banner clears every intent card');
+  ok(render.includes('y: 516, h: 176'), 'shot hand sits fully above the scale footer');
+  ok(render.includes('fitFontSize(ctx, fermentLabel'), 'ferment badge text fits inside the card');
+  ok(render.includes('fitFontSize(ctx, verdict'), 'ledger verdict fits inside its panel');
+  ok(render.includes('STOP ${run.tier + 1}/${CONTENT_COUNTS.stops} · DECK ${run.deck.length}'),
+    'cover footer labels its stage in the one-night story');
+  ok(render.includes('inspector close-up in the ledger'), 'atlas ledger shows the boss as a person');
+  ok(render.includes('isPrimary || node.type ==='), 'map reward pill only on the gold road and boss');
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

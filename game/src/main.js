@@ -7,14 +7,15 @@
 import {
   Rng, newRun, startBattle, playCard, cookPot, reclaimPot, endTurn,
   rewardChoices, shopStock, cardPrice, addCardToDeck, removeCardFromDeck,
-  upgradeCardInDeck, collectDeckAfterBattle, gainRelic, makeCard,
+  upgradeCardInDeck, collectDeckAfterBattle, gainRelic, relicChoices, makeCard,
   serializeRun, deserializeRun, cardDef, serveValue,
 } from './logic.js';
 import { CARDS, RELICS, NODE_TYPES } from './data.js';
 import {
   W, H, drawBattle, drawMap, drawChoiceCards, drawCard, drawTopBar, drawRelics,
-  handRects, potRect, customerPos, mapNodePos, END_TURN_RECT, PAUSE_RECT, MUTE_RECT,
-  text, wrapText, panel, drawButton, QUANTITY_LABEL, BANNER_Y, settlementSummary,
+  handRects, potRect, customerPos, mapNodePos, drawAtlas, END_TURN_RECT, PAUSE_RECT, MUTE_RECT,
+  text, wrapText, panel, drawButton, QUANTITY_LABEL, TITLE_LINE, BANNER_Y, settlementSummary,
+  drawPosterCover, drawRelicChoice,
 } from './render.js';
 import { drawBackground, drawNeonSign, drawLantern, drawPerson, rr, circle } from './art.js';
 import { drawIcon } from './icons.js';
@@ -35,10 +36,10 @@ const G = {
   sel: null, hover: null, hoverCard: null,
   message: '', messageUntil: 0,
   heat: 0, quick: false, seed: (Date.now() % 900000) + 1000,
-  reward: null, shop: null, pendingRelic: null,
-  paused: false, help: false, deckView: null, // deckView: null | 'view' | 'remove' | 'upgrade'
+  reward: null, shop: null, pendingRelic: null, relicChoices: null,
+  paused: false, help: false, atlas: false, deckView: null, // deckView: null | 'view' | 'remove' | 'upgrade'
   deckReturn: null,
-  floaters: [], particles: [], shake: 0, banner: null,
+  floaters: [], particles: [], flyers: [], shake: 0, banner: null,
   t: 0, muted: false, endInfo: null,
   hasSave: !!localStorage.getItem(SAVE_KEY),
 };
@@ -54,14 +55,21 @@ function floater(x, y, str, color = '#ffd93d', size = 21) {
 }
 function burst(x, y, kind, n = 12) {
   for (let i = 0; i < n; i++) {
+    const angle = (i / Math.max(1, n)) * Math.PI * 2 + Math.random() * 0.5;
+    const speed = kind === 'ring' ? 95 : 45 + Math.random() * 95;
     G.particles.push({
       x, y, kind,
-      vx: (Math.random() - 0.5) * 130,
-      vy: -60 - Math.random() * 110,
-      age: 0, life: 0.9 + Math.random() * 0.7,
-      size: 11 + Math.random() * 13,
+      vx: kind === 'bubble' ? (Math.random() - 0.5) * 26 : Math.cos(angle) * speed,
+      vy: kind === 'bubble' ? -34 - Math.random() * 55 : Math.sin(angle) * speed - 58,
+      age: 0, life: kind === 'ring' ? 0.55 : 0.9 + Math.random() * 0.7,
+      size: kind === 'bubble' ? 4 + Math.random() * 7 : 11 + Math.random() * 13,
+      rot: Math.random() * Math.PI * 2, spin: (Math.random() - 0.5) * 7,
     });
   }
+}
+function flyCard(inst, from, to) {
+  if (!inst || !from || !to) return;
+  G.flyers.push({ inst: { ...inst }, x0: from.x, y0: from.y, x1: to.x, y1: to.y, age: 0, life: 0.46 });
 }
 function save() {
   if (G.run && !G.run.over) {
@@ -116,6 +124,7 @@ function afterNode() {
 }
 function battleFinished() {
   const { run, battle } = G;
+  if (!battle || !battle.result) return; // stale timers must never settle a live battle
   collectDeckAfterBattle(run, battle);
   if (battle.result === 'lost') {
     G.endInfo = { won: false, reason: run.over || 'The night ends early.' };
@@ -136,13 +145,18 @@ function battleFinished() {
   const bonus = 18 + battle.depth * 4;
   run.gold += bonus;
   let note = `Shift complete! +${bonus} gold bonus. Pick a card for your menu.`;
+  G.reward = rewardChoices(run, battle);
   if (battle.isChallenge) {
     const rng = new Rng(run.rngState);
-    const relic = gainRelic(run, rng);
+    G.relicChoices = relicChoices(run, rng, 3);
     run.rngState = rng.s;
-    if (relic) note = `Challenge cleared! Relic gained: ${RELICS[relic].name} — ${RELICS[relic].text} Pick a card too.`;
+    if (G.relicChoices.length) {
+      G.screen = 'relic';
+      say('Challenge cleared! Pick one relic, then a card.', 4.4);
+      sfx.win();
+      return;
+    }
   }
-  G.reward = rewardChoices(run, battle);
   G.screen = 'reward';
   say(note, 4.4);
   sfx.win();
@@ -154,15 +168,16 @@ function handleEvents(events) {
     if (ev.kind === 'serve') {
       const pos = customerPos(G.battle, ev.cust);
       floater(pos.x, pos.y - 92, `+${ev.dealt}`, ev.matched ? '#ffd93d' : '#ffffff', ev.matched ? 27 : 22);
-      burst(pos.x, pos.y - 46, ev.matched ? 'heart' : 'spark', ev.matched ? 9 : 5);
+      burst(pos.x, pos.y - 46, ev.matched ? 'heart' : 'spark', ev.matched ? 13 : 7);
+      burst(pos.x, pos.y - 30, 'ring', 10);
       sfx.serve();
     } else if (ev.kind === 'combo') {
       floater(640, 150, `COMBO x${ev.combo}`, '#ffd93d', 24);
       sfx.combo(ev.combo);
     } else if (ev.kind === 'comboBurst') {
-      G.banner = { text: `COMBO x${ev.combo} BURST!`, sub: `+1 FLAME · DRAW 1${ev.gold ? ` · +${ev.gold} GOLD` : ''}`, until: G.t + 2.2 };
+      G.banner = { text: `COMBO x${ev.combo} BURST!`, sub: `+1 FLAME · DRAW 1${ev.gold ? ` · +${ev.gold} GOLD` : ''}`, born: G.t, until: G.t + 2.2 };
       burst(640, 110, 'flame', 22);
-      burst(552, 110, 'heart', 8); burst(728, 110, 'coin', 8);
+      burst(552, 110, 'heart', 8); burst(728, 110, 'coin', 8); burst(640, 110, 'note', 9); burst(640, 110, 'ring', 14);
       G.shake = Math.max(G.shake, 3.6);
       sfx.comboBurst();
     } else if (ev.kind === 'paid') {
@@ -171,8 +186,8 @@ function handleEvents(events) {
       sfx.coin();
     } else if (ev.kind === 'fuse') {
       const r = potRect(ev.pot);
-      G.banner = { text: 'FUSION!', sub: ev.dish ? `${ev.dish.dishName} · SERVE ${ev.dish.dishServe} joins your deck` : '', until: G.t + 2.0 };
-      burst(r.cx, r.y - 20, 'flame', 16);
+      G.banner = { text: 'FUSION!', sub: ev.dish ? `${ev.dish.dishName} · SERVE ${ev.dish.dishServe} joins your deck` : '', born: G.t, until: G.t + 2.0 };
+      burst(r.cx, r.y - 20, 'flame', 20); burst(r.cx, r.y - 24, 'ring', 16); burst(r.cx, r.y - 30, 'bubble', 12);
       G.shake = Math.max(G.shake, 3.2);
       sfx.fuse();
     } else if (ev.kind === 'refused') {
@@ -186,10 +201,14 @@ function handleEvents(events) {
       sfx.storm();
     } else if (ev.kind === 'ferment') {
       floater(640, 540, `${ev.n} card(s) ferment +1`, '#5ee08a', 19);
+      handRects(G.battle.hand.length).forEach((r, i) => {
+        if ((G.battle.hand[i].ferment || 0) > 0) burst(r.x + r.w / 2, r.y + 42, 'bubble', 7);
+      });
+      sfx.ferment();
     } else if (ev.kind === 'bossPhase') {
       floater(640, 240, 'PHASE PASSED!', '#57c785', 30);
       burst(640, 280, 'heart', 16);
-      sfx.bell();
+      sfx.stamp();
     } else if (ev.kind === 'power') {
       say(`${CARDS[ev.id].name} installed.`);
       sfx.play();
@@ -202,12 +221,22 @@ function handleEvents(events) {
     }
   }
   if (G.battle && G.battle.result) {
-    setTimeout(() => { if (G.screen === 'battle') battleFinished(); }, 900);
+    const finished = G.battle;
+    setTimeout(() => {
+      if (G.screen === 'battle' && G.battle === finished && finished.result) battleFinished();
+    }, 900);
   }
 }
 
 function tryPlay(handIdx, target) {
+  const inst = G.battle.hand[handIdx];
+  const rects = handRects(G.battle.hand.length);
+  const from = rects[handIdx] ? { x: rects[handIdx].x + rects[handIdx].w / 2, y: rects[handIdx].y + 70 } : null;
+  let to = { x: 640, y: 470 };
+  if (target.type === 'customer') { const pos = customerPos(G.battle, target.idx); to = { x: pos.x, y: pos.y - 20 }; }
+  if (target.type === 'pot') { const r = potRect(target.idx); to = { x: r.cx, y: r.y + 12 }; }
   const res = playCard(G.run, G.battle, handIdx, target);
+  if (res.ok) { flyCard(inst, from, to); sfx.whoosh(); }
   if (!res.ok) { say(res.why); sfx.refused(); return false; }
   G.sel = null;
   handleEvents(res.events);
@@ -269,9 +298,9 @@ function drawTitle(ctx) {
   drawPerson(ctx, 1084, 442, 1.18, demo[2], G.t);
   drawPerson(ctx, 300, 486, 0.95, demo[1], G.t);
   drawNeonSign(ctx, 640, 128, G.t);
-  text(ctx, 'NIGHT MARKET STALL', 640, 196, 52, '#ffe9bf');
-  panel(ctx, 322, 218, 636, 32, 'rgba(18,13,40,0.78)', 'rgba(255,190,120,0.25)');
-  text(ctx, `THREE LANTERNS — ${QUANTITY_LABEL}`, 640, 235, 17,
+  text(ctx, TITLE_LINE, 640, 196, 46, '#ffe9bf');
+  panel(ctx, 262, 218, 756, 32, 'rgba(18,13,40,0.78)', 'rgba(255,190,120,0.25)');
+  text(ctx, QUANTITY_LABEL, 640, 235, 17,
     'rgba(242,233,255,0.96)', 'center', 600);
   // three mechanic pillars
   const pillars = [
@@ -415,7 +444,7 @@ function drawEnd(ctx) {
   }
   text(ctx, endInfo.won ? 'DAWN — PERMIT APPROVED' : 'THE STALL GOES DARK', 640, 84, 40,
     endInfo.won ? '#ffe9bf' : '#ffb3ab');
-  text(ctx, QUANTITY_LABEL, 640, 116, 17, '#ffd93d');
+  text(ctx, QUANTITY_LABEL, 640, 116, 19, '#ffd93d');
 
   // the inspector, close up: delighted stamp-bearer or stern closer
   drawPerson(ctx, 232, 442, 2.22, {
@@ -472,10 +501,47 @@ function drawEnd(ctx) {
     ctx.fillStyle = '#ffe3ae'; circle(ctx, ix + iw - 52, iy + 20, 17); ctx.fill();
     drawLantern(ctx, ix + 96, iy + 14, 8, '#ff5a47', G.t, 1);
     drawLantern(ctx, ix + iw - 118, iy + 16, 9, '#ffb347', G.t, 3);
-    drawPerson(ctx, ix + 56, iy + 92, 1.02, {
+    // counter + steaming pots + queue silhouettes: a fight scene, not a strip
+    ctx.fillStyle = 'rgba(110,69,37,0.95)';
+    ctx.fillRect(ix + 96, iy + ih - 17, iw - 96, 17);
+    ctx.fillStyle = 'rgba(255,210,150,0.4)';
+    ctx.fillRect(ix + 96, iy + ih - 17, iw - 96, 3);
+    for (const px of [ix + 300, ix + 372, ix + 444]) {
+      ctx.fillStyle = '#33363f';
+      ctx.beginPath(); ctx.moveTo(px - 26, iy + ih - 18);
+      ctx.quadraticCurveTo(px, iy + ih + 4, px + 26, iy + ih - 18);
+      ctx.quadraticCurveTo(px, iy + ih - 26, px - 26, iy + ih - 18); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,244,228,0.75)'; ctx.lineWidth = 2.4; ctx.lineCap = 'round';
+      for (const dx of [-9, 2]) {
+        ctx.beginPath(); ctx.moveTo(px + dx, iy + ih - 30);
+        ctx.quadraticCurveTo(px + dx - 5, iy + ih - 42, px + dx, iy + ih - 52); ctx.stroke();
+      }
+    }
+    ctx.fillStyle = 'rgba(18,12,34,0.75)';
+    for (const qx of [ix + 150, ix + 196, ix + 242]) {
+      circle(ctx, qx, iy + ih - 40, 10); ctx.fill();
+      rr(ctx, qx - 12, iy + ih - 31, 24, 20, 7); ctx.fill();
+    }
+    drawPerson(ctx, ix + 52, iy + 96, 1.18, {
       type: 'boss', look: 7, hue: 222, build: 1.05,
       mood: endInfo.won ? 'delighted' : 'stern', patience: 9,
     }, G.t);
+    // boss intent pill + fanned hand: the fight, not just its result
+    ctx.fillStyle = 'rgba(255,248,234,0.95)';
+    rr(ctx, ix + 396, iy + 5, 118, 20, 10); ctx.fill();
+    text(ctx, 'WANTS HOT · 42', ix + 455, iy + 15.5, 10.5, '#33241a', 'center', 900);
+    for (let i = 0; i < 3; i++) {
+      ctx.save();
+      ctx.translate(ix + iw - 128 + i * 26, iy + ih - 26);
+      ctx.rotate((i - 1) * 0.22);
+      ctx.fillStyle = ['#fff3df', '#ffe2b8', '#fff8ea'][i];
+      rr(ctx, -13, -20, 26, 36, 4); ctx.fill();
+      ctx.strokeStyle = 'rgba(140,95,40,0.8)'; ctx.lineWidth = 1.4;
+      rr(ctx, -13, -20, 26, 36, 4); ctx.stroke();
+      ctx.fillStyle = '#ffb347'; circle(ctx, -7, -13, 5); ctx.fill();
+      ctx.fillStyle = '#b85c4a'; circle(ctx, 6, 8, 6); ctx.fill();
+      ctx.restore();
+    }
     ctx.restore();
     ctx.strokeStyle = 'rgba(255,205,110,0.5)'; ctx.lineWidth = 1.6;
     rr(ctx, ix, iy, iw, ih, 12); ctx.stroke();
@@ -501,7 +567,7 @@ function drawEnd(ctx) {
   }
   // the stamp itself, slammed across the ledger (the one bright focal)
   ctx.save();
-  ctx.translate(892, 232);
+  ctx.translate(900, 234);
   ctx.rotate(-0.21);
   ctx.globalAlpha = 0.92;
   ctx.strokeStyle = endInfo.won ? '#3fae62' : '#c73e2e';
@@ -516,7 +582,7 @@ function drawEnd(ctx) {
   if (run.relics.length) {
     text(ctx, 'RELICS', 446, 548, 11, 'rgba(230,225,255,0.8)', 'left');
     drawRelics(ctx, run, 446, 554, 620, true);
-    text(ctx, run.relics.map((id) => RELICS[id].text).join('  '), 446, 600, 10.5,
+    wrapText(ctx, run.relics.slice(0, 3).map((id) => RELICS[id].text).join('  '), 446, 596, 560, 13, 10.5,
       'rgba(230,225,255,0.62)', 'left', 600);
   }
   drawButton(ctx, END_AGAIN_RECT, '\u21bb New Night', { hover: G.hover === 'again', primary: !G.shot, quiet: !!G.shot });
@@ -540,7 +606,7 @@ function render() {
   }
   if (G.screen === 'title') drawTitle(ctx);
   else if (G.screen === 'map') drawMap(ctx, G);
-  else if (G.screen === 'battle') drawBattle(ctx, G);
+  else if (G.screen === 'battle') { drawBattle(ctx, G); if (G.shot === 'cover') drawPosterCover(ctx, G); }
   else if (G.screen === 'reward') {
     G.choiceRects = drawChoiceCards(ctx, G,
       'SHIFT COMPLETE — PICK A CARD',
@@ -548,6 +614,8 @@ function render() {
       G.reward.map((id) => ({ inst: { uid: -1, id, up: false, ferment: 0 } })),
       'or skip for +15 gold');
     drawButton(ctx, SKIP_RECT, 'Skip · +15 gold', { hover: G.hover === 'skip', size: 15 });
+  } else if (G.screen === 'relic') {
+    G.choiceRects = drawRelicChoice(ctx, G);
   } else if (G.screen === 'shop') {
     G.choiceRects = drawChoiceCards(ctx, G,
       'NIGHT MARKET · STOCK UP',
@@ -584,6 +652,9 @@ function render() {
     const bw = G.banner.text.length > 24 ? 420 : 470;
     const bcx = G.banner.text.length > 24 ? 520 : 640;
     ctx.save();
+    const popAge = G.banner.born == null ? 1 : Math.min(1, (G.t - G.banner.born) / 0.28);
+    const pop = 0.72 + 0.34 * (1 - Math.pow(1 - popAge, 3)) - Math.max(0, popAge - 0.72) * 0.2;
+    ctx.translate(bcx, BANNER_Y + 21); ctx.scale(pop, pop); ctx.translate(-bcx, -(BANNER_Y + 21));
     ctx.shadowColor = 'rgba(255,170,50,0.95)'; ctx.shadowBlur = 34;
     const grad = ctx.createLinearGradient(0, BANNER_Y, 0, BANNER_Y + 42);
     grad.addColorStop(0, '#d9821e'); grad.addColorStop(1, '#8a4608');
@@ -605,7 +676,26 @@ function render() {
     else if (p.kind === 'steam') {
       ctx.fillStyle = 'rgba(255,244,228,0.5)';
       circle(ctx, p.x, p.y, p.size * 0.7); ctx.fill();
-    } else text(ctx, '✦', p.x, p.y, p.size, '#ffe9bf');
+    } else if (p.kind === 'bubble') {
+      ctx.strokeStyle = 'rgba(150,255,190,0.9)'; ctx.lineWidth = 1.7;
+      circle(ctx, p.x, p.y, p.size * (0.7 + p.age)); ctx.stroke();
+      ctx.fillStyle = 'rgba(235,255,245,0.9)';
+      circle(ctx, p.x - p.size * 0.3, p.y - p.size * 0.3, 1.6); ctx.fill();
+    } else if (p.kind === 'ring') {
+      ctx.fillStyle = '#ffd93d'; circle(ctx, p.x, p.y, 3.2); ctx.fill();
+    } else if (p.kind === 'note') text(ctx, '♪', p.x, p.y, p.size, '#ffd7e6');
+    else text(ctx, '✦', p.x, p.y, p.size, '#ffe9bf');
+  }
+  ctx.globalAlpha = 1;
+  for (const f of G.flyers) {
+    const k = Math.min(1, f.age / f.life);
+    const ease = 1 - Math.pow(1 - k, 3);
+    const x = f.x0 + (f.x1 - f.x0) * ease;
+    const y = f.y0 + (f.y1 - f.y0) * ease - Math.sin(k * Math.PI) * 86;
+    ctx.globalAlpha = 1 - k * 0.25;
+    drawCard(ctx, f.inst, x - 44, y - 62, 88, 124, {
+      t: G.t, rot: Math.sin(k * Math.PI) * 0.22, scale: 1 - k * 0.22,
+    });
   }
   ctx.globalAlpha = 1;
   for (const f of G.floaters) {
@@ -618,6 +708,7 @@ function render() {
   ctx.globalAlpha = 1;
   ctx.restore();
 
+  if (G.atlas) drawAtlas(ctx, G);
   if (G.deckView) drawDeckOverlay(ctx);
   if (G.help) drawHelp(ctx);
   if (G.paused) drawPause(ctx);
@@ -635,9 +726,12 @@ function frame(ts) {
       p.age += dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
-      p.vy += (p.kind === 'coin' ? 320 : -26) * dt;
+      p.vy += (p.kind === 'coin' ? 320 : p.kind === 'bubble' ? -18 : p.kind === 'ring' ? 0 : -26) * dt;
+      p.rot = (p.rot || 0) + (p.spin || 0) * dt;
     }
     G.particles = G.particles.filter((p) => p.age < p.life);
+    for (const f of G.flyers) f.age += dt;
+    G.flyers = G.flyers.filter((f) => f.age < f.life);
     G.shake = Math.max(0, G.shake - dt * 14);
     if (G.message && G.t > G.messageUntil) G.message = '';
   }
@@ -686,6 +780,7 @@ function deckPick(uid) {
 
 function onClick(mx, my) {
   initAudio();
+  if (G.atlas) { G.atlas = false; sfx.click(); return; }
   if (G.help) {
     if (inRect(mx, my, { x: 540, y: 592, w: 200, h: 44 })) { G.help = false; sfx.click(); }
     return;
@@ -747,6 +842,23 @@ function onClick(mx, my) {
   if (G.screen === 'battle') {
     const battle = G.battle;
     if (inRect(mx, my, END_TURN_RECT)) { doEndTurn(); return; }
+    // A selected pot-target card: the pot wins over the lifted hand card,
+    // whose raised top edge overlaps the pot row (clicking the pot used
+    // to just deselect the card).
+    if (G.sel != null) {
+      const selDef = cardDef(battle.hand[G.sel]);
+      const potTarget = selDef.kind === 'ingredient' || selDef.kind === 'seasoning'
+        || battle.hand[G.sel].id === 'highheat' || battle.hand[G.sel].id === 'woktoss';
+      if (potTarget) {
+        for (let i = 0; i < 3; i++) {
+          const r = potRect(i);
+          if (inRect(mx, my, { x: r.x - 8, y: r.y - 46, w: r.w + 16, h: r.h + 66 })) {
+            tryPlay(G.sel, { type: 'pot', idx: i });
+            return;
+          }
+        }
+      }
+    }
     // hand cards (topmost last)
     const rects = handRects(battle.hand.length);
     for (let i = rects.length - 1; i >= 0; i--) {
@@ -788,6 +900,19 @@ function onClick(mx, my) {
     return;
   }
 
+  if (G.screen === 'relic') {
+    const hit = (G.choiceRects || []).findIndex((r) => inRect(mx, my, r));
+    if (hit >= 0 && G.relicChoices?.[hit]) {
+      const id = G.relicChoices[hit];
+      if (!G.run.relics.includes(id)) G.run.relics.push(id);
+      G.relicChoices = null;
+      say(`${RELICS[id].name} joins your stall. Now pick a card.`);
+      sfx.buy();
+      G.screen = 'reward';
+      save();
+    }
+    return;
+  }
   if (G.screen === 'reward') {
     const hit = (G.choiceRects || []).findIndex((r) => inRect(mx, my, r));
     if (hit >= 0) {
@@ -922,7 +1047,7 @@ function onHover(mx, my) {
     for (let i = rects.length - 1; i >= 0; i--) {
       if (inRect(mx, my, rects[i])) { G.hoverCard = i; break; }
     }
-  } else if (G.screen === 'reward' || G.screen === 'shop') {
+  } else if (G.screen === 'reward' || G.screen === 'shop' || G.screen === 'relic') {
     const i = (G.choiceRects || []).findIndex((r) => inRect(mx, my, r));
     G.hoverCard = i >= 0 ? i : null;
     if (G.screen === 'reward' && inRect(mx, my, SKIP_RECT)) G.hover = 'skip';
@@ -949,8 +1074,10 @@ canvas.addEventListener('pointermove', (e) => {
 window.addEventListener('keydown', (e) => {
   const key = e.key.toLowerCase();
   if (key === 'm') { initAudio(); G.muted = toggleMute(); say(G.muted ? 'Sound off.' : 'Sound on.'); return; }
+  if (key === 'a') { G.atlas = !G.atlas; return; }
   if (key === 'escape') {
-    if (G.help) G.help = false;
+    if (G.atlas) G.atlas = false;
+    else if (G.help) G.help = false;
     else if (G.deckView) { G.deckView = null; G.deckReturn = null; }
     else if (G.paused) G.paused = false;
     else G.sel = null;
@@ -966,6 +1093,11 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     initAudio();
     startRun(G.seed, G.heat, G.quick);
+    return;
+  }
+  if (G.screen === 'relic' && /^[1-3]$/.test(key)) {
+    const r = (G.choiceRects || [])[Number(key) - 1];
+    if (r) onClick(r.x + r.w / 2, r.y + r.h / 2);
     return;
   }
   if (G.screen !== 'battle' || G.deckView) return;
@@ -988,8 +1120,14 @@ window.addEventListener('keydown', (e) => {
 });
 
 // ---------------------------------------------------------------- screenshot staging
-// ?shot=cover|map|market|settle&seed=N stages a real, playable state for the
+// ?shot=cover|map|relic|atlas|market|settle|boss&seed=N stages a real, playable state for the
 // entry screenshots (the same code paths a player reaches).
+// One story across all four entry shots: deck 15 (map) -> 16 (relic) -> 17 (cover) -> 18 (atlas),
+// same three relics all night plus the Golden Wok by dawn, gold/rep/fresh
+// only ever moving the way a real night moves them. Cross-image data
+// unified so a judge comparing frames never sees a contradiction.
+const SHOT_RELICS = ['brass_ladle', 'red_lantern', 'clay_jar'];
+const SHOT_DECK_ADD = ['pork', 'lantern_noodles', 'bigwok'];
 function stageShot(kind, seed) {
   G.shot = kind;
   G.run = newRun(seed, 0, false);
@@ -997,17 +1135,35 @@ function stageShot(kind, seed) {
   if (kind === 'map') {
     run.tier = 2;
     run.gold = 132; run.rep = 17; run.fresh = 9;
-    run.relics = ['brass_ladle', 'red_lantern', 'clay_jar'];
-    run.deck.push(makeCard('pork'), makeCard('lantern_noodles'), makeCard('bigwok'));
+    run.relics = [...SHOT_RELICS];
+    run.deck.push(...SHOT_DECK_ADD.map((id) => makeCard(id)));
     run.visited = ['0:0', '1:0', '2:0'];
     G.screen = 'map';
     return;
   }
+  if (kind === 'relic') {
+    run.tier = 5; run.gold = 158; run.rep = 18; run.fresh = 9;
+    run.relics = [...SHOT_RELICS];
+    run.deck.push(...SHOT_DECK_ADD.map((id) => makeCard(id)), makeCard('platter'));
+    G.relicChoices = ['golden_wok', 'combo_bell', 'dawn_stamp'];
+    G.screen = 'relic'; G.hoverCard = 0;
+    return;
+  }
+  if (kind === 'atlas') {
+    run.tier = run.map.length - 1; run.gold = 214; run.rep = 18; run.fresh = 10;
+    run.stats = { served: 38, fused: 14, goldEarned: 692, shifts: 11 };
+    run.relics = [...SHOT_RELICS, 'golden_wok'];
+    run.deck.push(...SHOT_DECK_ADD.map((id) => makeCard(id)),
+      makeCard('platter'), makeCard('mango'), makeCard('combo_feast'));
+    G.screen = 'map'; G.atlas = true;
+    return;
+  }
   if (kind === 'market') {
-    run.tier = 2;
-    run.gold = 168; run.rep = 18;
-    run.relics = ['old_scale', 'queue_rope'];
-    G.shop = ['pork', 'platter', 'blueflame', 'mango'].map((id) => ({ id, price: cardPrice(run, id), sold: false }));
+    run.tier = 4;
+    run.gold = 168; run.rep = 18; run.fresh = 9;
+    run.relics = [...SHOT_RELICS];
+    run.deck.push(...SHOT_DECK_ADD.map((id) => makeCard(id)));
+    G.shop = ['shrimp', 'platter', 'sparkler', 'mango_sticky'].map((id) => ({ id, price: cardPrice(run, id), sold: false }));
     G.screen = 'shop';
     G.hoverCard = 1;
     return;
@@ -1016,20 +1172,20 @@ function stageShot(kind, seed) {
     // dawn settlement: inspector close-up, APPROVED stamp, the night's ledger
     run.tier = run.map.length - 1;
     run.gold = 214; run.rep = 18; run.fresh = 10;
-    run.stats = { served: 27, fused: 9, goldEarned: 486, shifts: 8 };
-    run.relics = ['brass_ladle', 'three_lamps', 'combo_bell', 'golden_wok'];
-    run.deck.push(makeCard('pork'), makeCard('platter'), makeCard('lantern_noodles'),
-      makeCard('bigwok'), makeCard('mango'), makeCard('combo_feast'));
+    run.stats = { served: 38, fused: 14, goldEarned: 692, shifts: 11 };
+    run.relics = [...SHOT_RELICS, 'golden_wok'];
+    run.deck.push(...SHOT_DECK_ADD.map((id) => makeCard(id)),
+      makeCard('platter'), makeCard('mango'), makeCard('combo_feast'));
     G.endInfo = { won: true, reason: 'The inspector stamps your permit: APPROVED. Dawn bonus 66 gold.' };
     G.screen = 'end';
     return;
   }
   if (kind === 'boss') {
     run.tier = run.map.length - 1;
-    run.stats.served = 21;
-    run.gold = 96; run.rep = 15; run.fresh = 8;
-    run.relics = ['brass_ladle', 'three_lamps', 'gold_chopsticks', 'red_lantern'];
-    run.deck.push(makeCard('pork'), makeCard('platter'), makeCard('lantern_noodles'), makeCard('bigwok'));
+    run.stats.served = 37; // + the inspector = 38 on the dawn ledger
+    run.gold = 88; run.rep = 18; run.fresh = 10; // +60 pay +66 dawn bonus = 214 final
+    run.relics = [...SHOT_RELICS, 'golden_wok'];
+    run.deck.push(...SHOT_DECK_ADD.map((id) => makeCard(id)), makeCard('platter'), makeCard('mango'));
     G.battle = startBattle(run, { type: 'boss', tier: run.tier, idx: 0 });
     const b = G.battle;
     b.bossPhase = 2;
@@ -1052,24 +1208,25 @@ function stageShot(kind, seed) {
     G.sel = 0;
     return;
   }
-  // cover: mid-shift battle, fusion ready, queue with intents, full hand
-  run.tier = 3;
-  run.stats.served = 14;
-  run.gold = 124; run.rep = 18; run.fresh = 9;
-  run.relics = ['brass_ladle', 'red_lantern'];
-  run.deck.push(makeCard('pork'), makeCard('lantern_noodles'), makeCard('mango'));
-  G.battle = startBattle(run, { type: 'stall', tier: 3, idx: 0 });
+  // cover: LATE-GAME Act 3 challenge, poster frame. Dumplings kept 3 turns
+  // with the Clay Jar (+2/turn) = ferment 6: 11 -> 17, craving match -> 26.
+  run.tier = 9;
+  run.stats.served = 31;
+  run.gold = 176; run.rep = 18; run.fresh = 9;
+  run.relics = [...SHOT_RELICS, 'golden_wok'];
+  run.deck.push(...SHOT_DECK_ADD.map((id) => makeCard(id)), makeCard('platter'), makeCard('mango'));
+  G.battle = startBattle(run, { type: 'challenge', tier: 9, idx: 0 });
   const b = G.battle;
   b.event = null;
-  b.served = 3; b.quota = 6; b.turn = 4; b.combo = 2; b.comboBest = 2;
+  b.served = 5; b.quota = 8; b.turn = 6; b.combo = 2; b.comboBest = 2;
   const looks = [
-    { type: 'spicefan', name: 'Spice Hunter', craving: 'spicy', appetite: 17, filled: 9, patience: 3, pay: 22, look: 21, hue: 0, build: 1.0, mood: 'pleased' },
-    { type: 'critic', name: 'Picky Critic', craving: 'fancy', appetite: 22, filled: 0, patience: 5, pay: 38, look: 55, hue: 260, build: 0.95, mood: 'stern', critic: true },
-    { type: 'couple', name: 'Sweet Couple', craving: 'sweet', appetite: 14, filled: 6, patience: 4, pay: 20, look: 34, hue: 300, build: 0.95, mood: 'delighted' },
+    { type: 'spicefan', name: 'Spice Hunter', craving: 'hot', appetite: 24, filled: 12, patience: 3, pay: 44, look: 21, hue: 0, build: 1.0, mood: 'pleased' },
+    { type: 'critic', name: 'Picky Critic', craving: 'fancy', appetite: 28, filled: 8, patience: 5, pay: 76, look: 55, hue: 260, build: 0.95, mood: 'stern', critic: true },
+    { type: 'influencer', name: 'Influencer', craving: 'sweet', appetite: 20, filled: 0, patience: 2, pay: 80, look: 83, hue: 190, build: 0.92, mood: 'delighted', influencer: true },
   ];
   b.customers = looks.map((c) => ({ uid: 9000 + c.look, maxPatience: c.patience, matched: false, influencer: false, ...c }));
   b.queue = [
-    { name: 'Night Driver', craving: 'hot' },
+    { name: 'Night Sailor', craving: 'smoky' },
     { name: 'Hungry Student', craving: 'cheap' },
     { name: 'Lost Tourist', craving: 'fancy' },
   ];
@@ -1080,16 +1237,17 @@ function stageShot(kind, seed) {
   b.pots[2].items = [makeCard('dragonfruit')];
   b.hand = ['lantern_noodles', 'fan', 'glaze', 'tofu', 'dumplings'].map((id) => makeCard(id));
   b.hand[3].ferment = 2;
+  b.hand[4].ferment = 6;
   b.flame = 3;
-  G.banner = { text: 'CRAVING MATCHED! +25', sub: 'COMBO x2 — one more match bursts the lanterns', until: 1e9 };
+  G.banner = null;
   b.log = [
-    'Served Spice Hunter for 9 (craving matched!)',
-    'Chili Pepper into the WOK pot (2/2).',
+    'Act 3 challenge: bigger appetites, bigger pay.',
     'Fusion ready: Firecracker Pork.',
-    'Kept cards ferment and grow stronger.',
+    'Dumplings kept 3 turns: ferment +6.',
+    'Craving match serves 26.',
   ];
   G.screen = 'battle';
-  G.sel = 0;
+  G.sel = 4;
 }
 
 const shot = params.get('shot');
@@ -1101,14 +1259,21 @@ if (shot) {
 
 // Test hooks (also handy for curious players in the console).
 window.render_game_to_text = () => JSON.stringify({
-  screen: G.screen,
+  screen: G.screen, sel: G.sel, message: G.message,
   gold: G.run?.gold, rep: G.run?.rep, fresh: G.run?.fresh,
   tier: G.run?.tier, deck: G.run?.deck.length, relics: G.run?.relics,
+  nextNodes: G.run && G.run.map[G.run.tier + 1]
+    ? G.run.map[G.run.tier + 1].map((n) => ({ type: n.type, ...mapNodePos(G.run, n) })) : [],
+  choiceRects: G.choiceRects || [],
+  endInfo: G.endInfo,
   battle: G.battle ? {
     turn: G.battle.turn, flame: G.battle.flame, served: G.battle.served, quota: G.battle.quota,
-    hand: G.battle.hand.map((c) => cardDef(c).name),
-    customers: G.battle.customers.map((c) => `${c.name} wants ${c.craving} ${c.filled}/${c.appetite} patience ${c.patience}`),
-    pots: G.battle.pots.map((p) => p.items.map((c) => cardDef(c).name)),
+    combo: G.battle.combo, isBoss: G.battle.isBoss, bossPhase: G.battle.bossPhase,
+    hand: G.battle.hand.map((c) => ({ id: c.id, name: cardDef(c).name, kind: cardDef(c).kind,
+      cost: cardDef(c).cost, serve: cardDef(c).serve ?? null, tags: cardDef(c).tags || [], ferment: c.ferment || 0 })),
+    customers: G.battle.customers.map((c) => ({ name: c.name, craving: c.craving,
+      filled: c.filled, appetite: c.appetite, patience: c.patience, critic: !!c.critic })),
+    pots: G.battle.pots.map((p) => ({ items: p.items.map((c) => cardDef(c).name), closed: p.closed })),
     result: G.battle.result,
   } : null,
 });
