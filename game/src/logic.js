@@ -199,7 +199,7 @@ export function makeCustomer(rng, type, depth, run, eventId) {
     craving,
     appetite: Math.round(base.appetite * scale),
     filled: 0,
-    patience: Math.max(2, base.patience - (heat >= 2 ? 1 : 0)
+    patience: Math.max(1, base.patience - (heat >= 2 ? 1 : 0) // event patience penalty really applies, floor 1
       - (eventId === 'influencer' ? 1 : 0)
       + (run && hasRelic(run, 'queue_rope') ? 1 : 0) + (run && hasRelic(run, 'patience_clock') ? 1 : 0) - (eventId === 'midnight_sale' ? 1 : 0)),
     maxPatience: 0, // filled below
@@ -407,6 +407,28 @@ export function cookPot(run, battle, potIdx, free = false) {
 }
 
 // ---------------------------------------------------------------- serving
+// The one dealt-value rule, shared by serving, the turn ledger and the
+// EXACT intent marker: a preview can never promise a number the serve
+// itself would not deal. Pure: reads combo/powers/relics, mutates none.
+export function dealtValue(run, battle, cust, inst) {
+  const def = cardDef(inst);
+  if (!def || def.serve == null || !cust || typeof cust !== 'object') return null;
+  const isDish = inst.id === '__dish' || def.kind === 'signature';
+  if (cust.critic && !isDish) return { dealt: 0, matched: false, refused: true };
+  const value = serveValue(inst);
+  const tags = Array.isArray(def.tags) ? def.tags.filter((t) => own(TAGS, t)) : [];
+  const matched = own(TAGS, cust.craving) && tags.includes(cust.craving);
+  let dealt = value;
+  if (inst.id === 'combo_feast') dealt += Math.min(12, Math.max(0, fin(battle?.combo)) * 4);
+  if (battle?.isBoss && hasRelic(run, 'dawn_stamp')) dealt += 4; // text: every dish, raw ingredients included
+  if (battle?.isBoss && isDish && hasRelic(run, 'dawn_lantern')) dealt += 3;
+  if (def.kind === 'signature' && hasRelic(run, 'jade_spoon')) dealt += 3;
+  if (def.kind === 'signature' && battle?.powers?.menu_board) dealt += 3;
+  if (matched) dealt += Math.ceil(value * 0.5);
+  const tagRelics = { spicy: 'chili_string', sweet: 'sugar_jar', hot: 'spice_pouch', smoky: 'smoke_hook', fresh: 'fresh_basket', fancy: 'fancy_ribbon', cheap: 'cheap_ledger' };
+  for (const [tag, relic] of Object.entries(tagRelics)) if (tags.includes(tag) && hasRelic(run, relic)) dealt += 3;
+  return { dealt, matched, refused: false };
+}
 export function serveTo(run, battle, custIdx, value, tags, sourceKind, cardId = null) {
   if (!run || typeof run !== 'object' || !battle || typeof battle !== 'object' || battle.result) return { ok: false, why: 'This shift is already settled.' };
   if (!Array.isArray(battle.customers) || !Number.isInteger(custIdx)) return { ok: false, why: 'No customer there.' };

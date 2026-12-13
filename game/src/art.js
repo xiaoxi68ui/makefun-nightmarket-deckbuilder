@@ -17,7 +17,8 @@ export function ellipse(ctx, x, y, rx, ry) { ctx.beginPath(); ctx.ellipse(x, y, 
 
 // Tiny deterministic hash so scenery is stable frame to frame.
 export function hash(n) {
-  let x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+  const v = Number.isFinite(n) ? n : 0; // forged look/seed never NaNs scenery or skin picks
+  let x = Math.sin(v * 127.1 + 311.7) * 43758.5453;
   return x - Math.floor(x);
 }
 
@@ -54,15 +55,26 @@ export function drawLantern(ctx, x, y, r, color, t, phase = 0) {
 }
 
 export function shade(hex, amt) {
-  const n = parseInt(hex.slice(1), 16);
-  const r = Math.max(0, Math.min(255, (n >> 16) + amt));
-  const g = Math.max(0, Math.min(255, ((n >> 8) & 255) + amt));
-  const b = Math.max(0, Math.min(255, (n & 255) + amt));
+  // Warm lantern key, cool night shadow: shading shifts hue, never just
+  // brightness. Darker = bluer (blue falls slowest); lighter = warmer
+  // (blue rises slowest). Forged colour/amount renders as outline grey.
+  const m = /^#([0-9a-f]{6})$/i.exec(String(hex));
+  const n = m ? parseInt(m[1], 16) : 0x222222;
+  const a = Number.isFinite(amt) ? Math.max(-255, Math.min(255, amt)) : 0;
+  const clamp = (v) => Math.max(0, Math.min(255, Math.round(v)));
+  const r = clamp((n >> 16) + a * 1.12);
+  const g = clamp(((n >> 8) & 255) + a * 0.96);
+  const b = clamp((n & 255) + a * 0.76);
   return `rgb(${r},${g},${b})`;
 }
 
 // The street behind everything. `dim` darkens for map/menu screens.
 export function drawBackground(ctx, W, H, t, opts = {}) {
+  // forged geometry/opts never hang or throw: clamp to a sane frame
+  W = Number.isFinite(W) ? Math.max(1, Math.min(4096, W)) : 1280;
+  H = Number.isFinite(H) ? Math.max(1, Math.min(4096, H)) : 720;
+  t = Number.isFinite(t) ? t : 0;
+  opts = opts && typeof opts === 'object' ? opts : {};
   const sky = ctx.createLinearGradient(0, 0, 0, H);
   sky.addColorStop(0, opts.boss ? '#1a1430' : '#141b3d');
   sky.addColorStop(0.45, '#2b1b4d');
@@ -132,8 +144,8 @@ export function drawBackground(ctx, W, H, t, opts = {}) {
     ctx.fillStyle = bg; circle(ctx, bx, by, br); ctx.fill();
   }
   // side stalls: striped awnings receding left and right
-  drawSideStall(ctx, -26, H * 0.42, 238, H * 0.30, '#c94f43', t, 1);
-  drawSideStall(ctx, W - 212, H * 0.42, 238, H * 0.30, '#2e7f86', t, -1);
+  drawSideStall(ctx, -26, H * 0.42, 238, H * 0.30, opts.mutedLanterns ? '#a86a5e' : '#c94f43', t, 1); // cover frame: street lanterns desaturate, EXACT banner owns saturation
+  drawSideStall(ctx, W - 212, H * 0.42, 238, H * 0.30, opts.mutedLanterns ? '#5e7f82' : '#2e7f86', t, -1);
 
   // lantern strings across the street
   for (const [y0, sag, n, r] of [[58, 52, 11, 18], [116, 38, 9, 14]]) {
@@ -142,7 +154,7 @@ export function drawBackground(ctx, W, H, t, opts = {}) {
     ctx.moveTo(-10, y0);
     ctx.quadraticCurveTo(W / 2, y0 + sag * 2, W + 10, y0 - 8);
     ctx.stroke();
-    const cols = ['#ff5a47', '#ffb347', '#ff8fb3', '#ffd93d'];
+    const cols = opts.mutedLanterns ? ['#b97a68', '#c9a06a', '#bd8f96', '#c9b478'] : ['#ff5a47', '#ffb347', '#ff8fb3', '#ffd93d']; // muted street lanterns in the cover frame
     for (let i = 0; i < n; i++) {
       const f = (i + 0.5) / n;
       const x = -10 + f * (W + 20);
@@ -202,6 +214,16 @@ export function drawBackground(ctx, W, H, t, opts = {}) {
   vig.addColorStop(0, 'rgba(0,0,0,0)');
   vig.addColorStop(1, 'rgba(6,4,18,0.42)');
   ctx.fillStyle = vig; ctx.fillRect(0, 0, W, H);
+  // light story in one pass: cool ambient wraps the edges, warm lantern
+  // key pools centre-frame where the gameplay subject stands (60-30-10:
+  // muted street, medium figures, saturated focal only)
+  const cool = ctx.createLinearGradient(0, 0, W, 0);
+  cool.addColorStop(0, 'rgba(38,52,110,0.20)'); cool.addColorStop(0.28, 'rgba(38,52,110,0)');
+  cool.addColorStop(0.72, 'rgba(38,52,110,0)'); cool.addColorStop(1, 'rgba(38,52,110,0.20)');
+  ctx.fillStyle = cool; ctx.fillRect(0, 0, W, H);
+  const key = ctx.createRadialGradient(W / 2, H * 0.42, 40, W / 2, H * 0.42, W * 0.46);
+  key.addColorStop(0, 'rgba(255,190,110,0.10)'); key.addColorStop(1, 'rgba(255,170,80,0)');
+  ctx.fillStyle = key; ctx.fillRect(0, 0, W, H);
   if (opts.rain) drawRain(ctx, W, H, t);
   if (opts.dim) { ctx.fillStyle = `rgba(10,8,26,${opts.dim})`; ctx.fillRect(0, 0, W, H); }
 }
@@ -237,6 +259,8 @@ function drawSideStall(ctx, x, y, w, h, color, t, dir) {
 }
 
 export function drawStool(ctx, x, y, color) {
+  ctx.fillStyle = 'rgba(5,3,14,0.55)'; // contact shadow: stool stands on wet stone
+  ellipse(ctx, x, y + 32, 24, 5); ctx.fill();
   ctx.fillStyle = shade(color, -30);
   ctx.beginPath();
   ctx.moveTo(x - 17, y); ctx.lineTo(x - 13, y + 30); ctx.lineTo(x - 6, y + 30); ctx.lineTo(x - 6, y + 4);
@@ -312,6 +336,10 @@ export function drawHand(ctx, x, y, s, skin, angle = 0, grip = 0) {
   ctx.quadraticCurveTo(10.5, 0.5 - grip * 2, 9.6, -4.6 + grip * 3.2); ctx.stroke();
   ctx.fillStyle = 'rgba(255,220,180,0.5)';
   ellipse(ctx, -2, -1, 2.6, 4.2); ctx.fill();
+  ctx.fillStyle = 'rgba(120,70,45,0.30)'; // hand side shade: volume, not a flat mitten
+  ellipse(ctx, 3.4, 2.4, 2.8, 4.6); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,230,190,0.65)'; ctx.lineWidth = 1.3; // lantern rim on the hand edge
+  ctx.beginPath(); ctx.arc(0, 1, 6.4, -0.9, 0.7); ctx.stroke();
   // palm creases: a modelled hand, not a mitten with fingers
   ctx.strokeStyle = 'rgba(110,62,38,0.45)'; ctx.lineWidth = 0.9;
   ctx.beginPath(); ctx.moveTo(-4, -1); ctx.quadraticCurveTo(0, 1.5, 4.5, -0.5); ctx.stroke();
@@ -348,13 +376,64 @@ export function drawArm(ctx, sx, sy, ex, ey, wx, wy, shirt, skin, build = 1, gri
     handAngle + Math.atan2(cdy, cdx) + Math.PI / 2, grip);
 }
 
+// FERMENT JAR entity: kept cards visibly bubble inside a glass jar with a
+// clay lid — the ferment rule as an object on the counter, not a badge.
+// Bubbles rise faster and the liquid climbs as total ferment grows.
+export function drawFermentJar(ctx, x, y, s, total, t) {
+  const n = Number.isFinite(total) ? Math.max(0, total) : 0; // forged ferment total never NaNs the jar
+  ctx.save(); ctx.translate(x, y); ctx.scale(s, s);
+  ctx.fillStyle = 'rgba(5,3,14,0.55)';
+  ellipse(ctx, 3, 52, 44, 8); ctx.fill(); // contact shadow under the jar
+  const lvl = Math.min(1, n / 10);
+  const top = 38 - 66 * Math.max(0.22, lvl);
+  ctx.save();
+  rr(ctx, -38, -34, 76, 82, 16); ctx.clip(); // glass body clips the liquid
+  const liquid = ctx.createLinearGradient(0, top, 0, 48);
+  liquid.addColorStop(0, 'rgba(94,224,138,0.88)');
+  liquid.addColorStop(1, 'rgba(28,120,66,0.92)');
+  ctx.fillStyle = liquid;
+  ctx.fillRect(-38, top, 76, 48 - top);
+  ctx.fillStyle = 'rgba(220,255,232,0.5)';
+  ellipse(ctx, 0, top + 2, 36, 6); ctx.fill(); // liquid surface sheen
+  ctx.fillStyle = 'rgba(240,255,244,0.75)'; // foam cap: ferment is alive, not green water
+  for (let i = 0; i < 7; i++) { circle(ctx, -27 + i * 9, top + 1 + Math.sin(t * 3.2 + i * 1.7) * 1.6, 4.6 - Math.abs(i - 3) * 0.5); ctx.fill(); }
+  for (let i = 0; i < 20; i++) { // bubbles rise through the ferment, faster as it grows
+    const f = ((t * (0.16 + n * 0.022) + i * 0.173) % 1);
+    const bx = -28 + ((i * 23) % 56) + Math.sin(t * 3 + i * 2.1) * 2.4;
+    const by = 44 - f * (44 - top - 4);
+    ctx.fillStyle = `rgba(235,255,242,${0.35 + f * 0.5})`;
+    circle(ctx, bx, by, 2.4 + (i % 4) * 1.1 + f * 2.2); ctx.fill(); // bubble volume reads at thumbnail
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    circle(ctx, bx - 1, by - 1, 0.9); ctx.fill();
+  }
+  // pickled shapes suspended in the brine: food, not green water
+  for (const [px, py, pc] of [[-18, 26, '#e07a4e'], [8, 34, '#f2d38a'], [20, 16, '#c94f43'], [-4, 12, '#ffd93d']]) {
+    if (py > top + 8) { ctx.fillStyle = pc; ellipse(ctx, px, py, 7, 4.6); ctx.fill(); }
+  }
+  ctx.restore();
+  ctx.strokeStyle = 'rgba(220,255,232,0.85)'; ctx.lineWidth = 3;
+  rr(ctx, -38, -34, 76, 82, 16); ctx.stroke(); // glass wall
+  ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-27, -22); ctx.quadraticCurveTo(-31, 8, -26, 34); ctx.stroke(); // glass highlight
+  ctx.fillStyle = '#8a5a34'; rr(ctx, -42, -46, 84, 15, 6); ctx.fill(); // clay lid
+  ctx.fillStyle = 'rgba(255,214,160,0.4)'; rr(ctx, -42, -46, 84, 5, 2.5); ctx.fill();
+  ctx.fillStyle = '#6e4525'; rr(ctx, -13, -56, 26, 12, 5); ctx.fill(); // lid knob
+  ctx.strokeStyle = 'rgba(8,40,24,0.9)'; ctx.lineWidth = 6;
+  ctx.font = '900 27px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.strokeText(`+${n}`, 0, 14);
+  ctx.fillStyle = '#ffffff'; ctx.fillText(`+${n}`, 0, 14);
+  ctx.restore();
+}
+
 // A queueing customer. look seeds skin/hair/hat/glasses; mood drives the face.
 export function drawPerson(ctx, x, y, s, cust, t) {
-  const look = cust.look || 1;
+  cust = cust && typeof cust === 'object' ? cust : {}; // forged customer never crashes the stall
+  const look = Number.isFinite(cust.look) ? cust.look : 1; // forged look/hue/build never NaNs the figure
   const skin = SKIN[Math.floor(hash(look) * SKIN.length)];
   const hair = HAIR[Math.floor(hash(look + 2) * HAIR.length)];
-  const shirt = `hsl(${cust.hue ?? 200} 52% ${cust.type === 'boss' ? 26 : 46}%)`;
-  const build = cust.build || 1;
+  const hue = Number.isFinite(cust.hue) ? cust.hue : 200;
+  const shirt = `hsl(${hue} 52% ${cust.type === 'boss' ? 26 : 46}%)`;
+  const build = Number.isFinite(cust.build) && cust.build > 0 ? Math.min(2, cust.build) : 1;
   const impatient = cust.patience != null && cust.patience <= 1 && cust.type !== 'boss';
   const shake = impatient ? Math.sin(t * 26) * 1.6 : 0;
   // living idle: breathing squash, mood bounce, impatient foot-tap weight shift
@@ -380,7 +459,11 @@ export function drawPerson(ctx, x, y, s, cust, t) {
   ctx.strokeStyle = 'rgba(10,6,20,0.35)'; ctx.lineWidth = 2.4;
   ctx.beginPath(); ctx.ellipse(0, -2, 58 * build, 82, 0, Math.PI * 0.72, Math.PI * 1.28); ctx.stroke();
   // contact shadow: grounds the customer on the stall floor
-  ctx.fillStyle = 'rgba(5,3,14,0.72)';
+  // cast shadow thrown left by the lanterns + tight contact shadow:
+  // the figure stands in the street, never pasted over it
+  ctx.fillStyle = 'rgba(5,3,14,0.38)';
+  ellipse(ctx, -16 * build, 97, 58 * build, 12); ctx.fill();
+  ctx.fillStyle = 'rgba(5,3,14,0.78)';
   ellipse(ctx, 0, 95, 50 * build, 11); ctx.fill();
   ctx.fillStyle = 'rgba(5,3,14,0.35)';
   ellipse(ctx, 0, 96, 62 * build, 13); ctx.fill();
@@ -392,7 +475,7 @@ export function drawPerson(ctx, x, y, s, cust, t) {
   pool.addColorStop(0, 'rgba(255,190,110,0.20)'); pool.addColorStop(1, 'rgba(255,190,110,0)');
   ctx.fillStyle = pool; ellipse(ctx, 0, 94, 66 * build, 14); ctx.fill();
   // legs + shoes
-  ctx.fillStyle = `hsl(${(cust.hue ?? 200) + 140} 30% 24%)`;
+  ctx.fillStyle = `hsl(${hue + 140} 30% 24%)`;
   rr(ctx, -19 * build, 38, 15, 50, 6); ctx.fill();
   rr(ctx, 5 * build, 38, 15, 50, 6); ctx.fill();
   ctx.fillStyle = '#26202e';
@@ -413,7 +496,7 @@ export function drawPerson(ctx, x, y, s, cust, t) {
   // torso (rounded, build-scaled) with a collar stripe
   const torso = ctx.createLinearGradient(0, -28, 0, 46);
   torso.addColorStop(0, shirt);
-  torso.addColorStop(1, shadeHsl(cust.hue ?? 200, 52, cust.type === 'boss' ? 17 : 33));
+  torso.addColorStop(1, shadeHsl(hue, 52, cust.type === 'boss' ? 17 : 33));
   ctx.fillStyle = torso;
   ctx.beginPath();
   ctx.moveTo(-30 * build, 44);
@@ -472,12 +555,12 @@ export function drawPerson(ctx, x, y, s, cust, t) {
   ctx.fillStyle = 'rgba(10,6,20,0.22)';
   ctx.fillRect(-36 * build, 38, 72 * build, 10);
   // clothing folds: soft vertical drape lines following the torso
-  ctx.strokeStyle = 'rgba(16,10,24,0.20)'; ctx.lineWidth = 2.4; ctx.lineCap = 'round';
+  ctx.strokeStyle = 'rgba(16,10,24,0.46)'; ctx.lineWidth = 3.4; ctx.lineCap = 'round'; // clothing folds read at thumbnail size
   for (const fx of [-20, -9, 10, 21]) {
     ctx.beginPath(); ctx.moveTo(fx * build, -14);
     ctx.quadraticCurveTo((fx + 3) * build, 14, fx * build, 42); ctx.stroke();
   }
-  ctx.strokeStyle = 'rgba(255,235,205,0.20)'; ctx.lineWidth = 1.6;
+  ctx.strokeStyle = 'rgba(255,235,205,0.34)'; ctx.lineWidth = 2; // fold highlights beside the fold shade
   for (const fx of [-15, 15]) {
     ctx.beginPath(); ctx.moveTo(fx * build, -16);
     ctx.quadraticCurveTo((fx + 3) * build, 12, fx * build, 40); ctx.stroke();
@@ -493,15 +576,15 @@ export function drawPerson(ctx, x, y, s, cust, t) {
   ctx.fillStyle = 'rgba(16,10,24,0.18)';
   ellipse(ctx, 0, 40, 24 * build, 6); ctx.fill();
   const sideShade = ctx.createLinearGradient(-34 * build, 0, 34 * build, 0);
-  sideShade.addColorStop(0, 'rgba(10,6,20,0.28)');
+  sideShade.addColorStop(0, 'rgba(10,6,20,0.42)'); // strong side light: far side falls off
   sideShade.addColorStop(0.45, 'rgba(10,6,20,0)');
-  sideShade.addColorStop(1, 'rgba(255,205,130,0.14)');
+  sideShade.addColorStop(1, 'rgba(255,205,130,0.26)'); // lantern side glows
   ctx.fillStyle = sideShade;
   ctx.fillRect(-36 * build, -28, 72 * build, 76);
   ctx.restore();
   // scarf / collar accent by look (boss keeps uniform + tie instead)
   if (cust.type !== 'boss' && hash(look + 11) > 0.45) {
-    ctx.fillStyle = `hsl(${(cust.hue ?? 200) + 170} 62% 52%)`;
+    ctx.fillStyle = `hsl(${hue + 170} 62% 52%)`;
     ctx.beginPath();
     ctx.moveTo(-13, -27); ctx.lineTo(13, -27); ctx.lineTo(4, -8); ctx.lineTo(-6, -10);
     ctx.closePath(); ctx.fill();
@@ -546,7 +629,7 @@ export function drawPerson(ctx, x, y, s, cust, t) {
   const wave = cust.mood === 'delighted' ? Math.sin(t * 9 + look) * 0.5 : 0;
   const clap = cust.mood === 'pleased' ? Math.sin(t * 8.5 + look) * 5 : 0;
   const waitSway = Math.sin(t * 2.4 + look) * 3;
-  const shirtHex = cust.type === 'boss' ? '#2c3a66' : `hsl(${cust.hue ?? 200} 52% 46%)`;
+  const shirtHex = cust.type === 'boss' ? '#2c3a66' : `hsl(${hue} 52% 46%)`;
   if (cust.mood === 'pleased') {
     drawArm(ctx, -26 * build, -14, -40 * build, 8, -11 * build + clap, 20, shirtHex, skin, build, 0.15, 0.5);
     drawArm(ctx, 26 * build, -14, 40 * build, 8, 11 * build - clap, 20, shirtHex, skin, build, 0.15, -0.5);
@@ -582,12 +665,12 @@ export function drawPerson(ctx, x, y, s, cust, t) {
     ctx.fillStyle = '#8a6a42'; rr(ctx, bx2 - 6, 40, 12, 3.4, 1.6); ctx.fill(); // bowl foot ring
     ctx.fillStyle = 'rgba(146,84,32,0.30)';
     ellipse(ctx, bx2, 25, 13.5, 3.6); ctx.fill(); // broth sheen inside the rim
-    ctx.strokeStyle = 'rgba(255,244,228,0.65)'; ctx.lineWidth = 2; ctx.lineCap = 'round';
-    for (const sx of [-6, 3]) {
-      const ph = Math.sin(t * 2.8 + sx + look) * 2.2;
+    ctx.strokeStyle = 'rgba(255,246,232,0.88)'; ctx.lineWidth = 2.8; ctx.lineCap = 'round';
+    for (const sx of [-8, 0, 8]) { // steam curls off the held bowl: hot food, living queue
+      const ph = Math.sin(t * 2.8 + sx + look) * 2.6;
       ctx.beginPath();
       ctx.moveTo(bx2 + sx, 18);
-      ctx.quadraticCurveTo(bx2 + sx + ph, 10, bx2 + sx - ph, 3);
+      ctx.quadraticCurveTo(bx2 + sx + ph, 8, bx2 + sx - ph, -2);
       ctx.stroke();
     }
   }
@@ -615,8 +698,25 @@ export function drawPerson(ctx, x, y, s, cust, t) {
     ctx.fillStyle = '#fff'; ctx.font = '900 7.5px sans-serif'; ctx.textAlign = 'center';
     ctx.fillText('LIVE', px, py + 21.5);
   }
-  // boss clipboard
-  if (cust.type === 'boss') {
+  // boss prop by phase: clipboard (hygiene) -> ledger book (audit) ->
+  // raised dawn stamp (final taste); appearance tracks the phase rule
+  if (cust.type === 'boss' && cust.bossPhase === 1) {
+    ctx.fillStyle = '#31456e'; rr(ctx, -48, 0, 34, 44, 3); ctx.fill(); // ledger cover
+    ctx.fillStyle = '#f4ecd8'; rr(ctx, -44, 4, 26, 36, 2); ctx.fill();
+    ctx.strokeStyle = '#8a93a5'; ctx.lineWidth = 1.6;
+    for (let i = 0; i < 5; i++) { ctx.beginPath(); ctx.moveTo(-41, 11 + i * 6.4); ctx.lineTo(-24, 11 + i * 6.4); ctx.stroke(); }
+    ctx.fillStyle = '#ffd93d'; circle(ctx, -31, 36, 5); ctx.fill(); // taxed gold coin
+    ctx.fillStyle = '#8a5a10'; ctx.font = '900 7px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('g', -31, 38.6);
+  } else if (cust.type === 'boss' && cust.bossPhase === 2) {
+    ctx.save(); ctx.translate(54, -32); ctx.rotate(-0.16 + Math.sin(t * 2.6 + look) * 0.04); // stamp raised, about to land
+    ctx.fillStyle = '#8a5a34'; rr(ctx, -5, -22, 10, 20, 4); ctx.fill(); // handle
+    circle(ctx, 0, -24, 7); ctx.fill();
+    ctx.fillStyle = '#c73e4e'; rr(ctx, -17, -3, 34, 12, 3); ctx.fill(); // stamp head
+    ctx.fillStyle = '#fff3df'; ctx.font = '900 8px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('PASS', 0, 5.6);
+    ctx.restore();
+    ctx.strokeStyle = 'rgba(255,120,120,0.65)'; ctx.lineWidth = 2; // seal ring waiting below
+    ellipse(ctx, 54, -2, 19, 6); ctx.stroke();
+  } else if (cust.type === 'boss') {
     ctx.fillStyle = '#8a5a34'; rr(ctx, -46, 2, 30, 40, 3); ctx.fill();
     ctx.fillStyle = '#f4ecd8'; rr(ctx, -43, 6, 24, 32, 2); ctx.fill();
     ctx.strokeStyle = '#8a93a5'; ctx.lineWidth = 1.6;
@@ -760,9 +860,9 @@ export function drawPerson(ctx, x, y, s, cust, t) {
   ctx.save();
   ellipse(ctx, 0, hy, 21, 24); ctx.clip();
   const faceGrad = ctx.createLinearGradient(-21, 0, 21, 0);
-  faceGrad.addColorStop(0, 'rgba(90,50,35,0.20)');
+  faceGrad.addColorStop(0, 'rgba(90,50,35,0.34)'); // face side light: one lantern source
   faceGrad.addColorStop(0.55, 'rgba(90,50,35,0)');
-  faceGrad.addColorStop(1, 'rgba(255,205,140,0.22)');
+  faceGrad.addColorStop(1, 'rgba(255,205,140,0.34)');
   ctx.fillStyle = faceGrad;
   ctx.fillRect(-21, hy - 24, 42, 48);
   // cheek warmth + nose bridge shade: the face has planes, not a flat disc
@@ -881,7 +981,7 @@ export function drawPerson(ctx, x, y, s, cust, t) {
   ellipse(ctx, -7, hy - 17, 10, 4.6); ctx.fill(); // hair volume sheen
   ctx.strokeStyle = 'rgba(255,230,190,0.55)'; ctx.lineWidth = 3.2; ctx.lineCap = 'round';
   ctx.beginPath(); ctx.arc(0, hy - 5, 17.5, Math.PI * 1.24, Math.PI * 1.58); ctx.stroke();
-  ctx.strokeStyle = 'rgba(255,235,200,0.28)'; ctx.lineWidth = 1.3;
+  ctx.strokeStyle = 'rgba(255,235,200,0.42)'; ctx.lineWidth = 1.9; // hair strands carry volume
   for (const off of [-12, -6, 2, 9]) {
     ctx.beginPath();
     ctx.arc(off * 0.4, hy - 3, 17 - Math.abs(off) * 0.35, Math.PI * 1.22, Math.PI * 1.62);
@@ -917,14 +1017,16 @@ function shadeHsl(h, s, l) { return `hsl(${h} ${s}% ${l}%)`; }
 
 // Steam wisps over a pot; deterministic in t so screenshots look alive.
 export function drawSteam(ctx, x, y, w, t, strength = 1) {
+  strength = Number.isFinite(strength) ? Math.max(0, Math.min(1.5, strength)) : 1; // forged strength never NaNs a gradient stop
+  t = Number.isFinite(t) ? t : 0;
   ctx.save();
-  for (let i = 0; i < 7; i++) {
+  for (let i = 0; i < 9; i++) {
     const f = ((t * 0.24 + hash(i + x) * 1.4) % 1);
     const sx = x + (hash(i + 40) - 0.5) * w * 0.72 + Math.sin(t * 2 + i * 2.4) * 7 * f;
     const sy = y - f * 74;
-    const r = 7 + f * 17;
+    const r = 8 + f * 21; // steam puffs have volume, not wisps
     const sg = ctx.createRadialGradient(sx, sy, 1, sx, sy, r);
-    sg.addColorStop(0, `rgba(255,250,238,${(1 - f) * 0.42 * strength})`);
+    sg.addColorStop(0, `rgba(255,250,238,${(1 - f) * 0.52 * strength})`);
     sg.addColorStop(0.62, `rgba(255,240,220,${(1 - f) * 0.16 * strength})`);
     sg.addColorStop(1, 'rgba(255,240,220,0)');
     ctx.fillStyle = sg;

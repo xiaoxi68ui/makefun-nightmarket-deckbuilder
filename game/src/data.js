@@ -17,14 +17,14 @@ export const TAGS = {
   sweet: { label: 'SWEET', color: '#ff8fb3', glyph: '🍬' },
   hot:   { label: 'HOT',   color: '#ff9f43', glyph: '♨' },
   smoky: { label: 'SMOKY', color: '#b8a6ff', glyph: '💨' },
-  fresh: { label: 'FRESH', color: '#5ee08a', glyph: '🌿' },
+  fresh: { label: 'FRESH', color: '#8fae94', glyph: '🌿' },
   cheap: { label: 'CHEAP', color: '#ffd93d', glyph: '🪙' },
   fancy: { label: 'FANCY', color: '#7ad7ff', glyph: '✦' },
 };
 
 export const RARITY = {
   starter:  { label: 'Staple',    border: '#9aa7b8' },
-  common:   { label: 'Common',    border: '#57c785' },
+  common:   { label: 'Common',    border: '#8a9a8c' },
   uncommon: { label: 'Uncommon',  border: '#4aa8ff' },
   rare:     { label: 'Rare',      border: '#c77dff' },
   dish:     { label: 'Fused Dish', border: '#ffb347' },
@@ -91,7 +91,7 @@ export const CARDS = {
   taro_soup:       { name: 'Sugar Taro Soup', kind: 'signature', rarity: 'common',   cost: 1, serve: 8,  tags: ['sweet', 'hot'],   icon: 'soup',     text: 'Serve 8. Grandma approved.' },
   corn_ribs:       { name: 'Smoky Corn Ribs', kind: 'signature', rarity: 'uncommon', cost: 2, serve: 12, tags: ['smoky', 'sweet'], icon: 'cornribs', text: 'Serve 12. Curled and charred.' },
   dumplings:       { name: "Grandma's Dumplings", kind: 'signature', rarity: 'starter', cost: 2, serve: 11, tags: ['hot', 'cheap'], icon: 'dumpling', text: 'Serve 11. Folded with love.' },
-  combo_feast: { name: 'Lantern Combo Feast', kind: 'signature', rarity: 'rare', cost: 2, serve: 14, tags: ['fancy', 'hot'], icon: 'platter', text: 'Serve 14, +4 per lit combo lantern (max +12).' },
+  combo_feast: { name: 'Lantern Combo Feast', kind: 'signature', rarity: 'rare', cost: 2, serve: 14, tags: ['fancy', 'hot'], icon: 'platter', text: 'Serve 14, +4 per combo count (max +12).' },
   pepper_buns: { name: 'Pepper Buns', kind: 'signature', rarity: 'uncommon', cost: 2, serve: 13, tags: ['spicy', 'smoky'], icon: 'dumpling', text: 'Serve 13. Crackling clay-oven crust.' },
   mango_sticky: { name: 'Mango Sticky Rice', kind: 'signature', rarity: 'uncommon', cost: 2, serve: 13, tags: ['sweet', 'fancy'], icon: 'stickyrice', text: 'Serve 13. Coconut gloss, ripe mango.' },
   herbal_soup: { name: 'Midnight Herbal Soup', kind: 'signature', rarity: 'rare', cost: 2, serve: 16, tags: ['fresh', 'hot'], icon: 'soup', text: 'Serve 16. Whole queue +1 patience.' },
